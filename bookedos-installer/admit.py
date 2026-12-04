@@ -145,6 +145,21 @@ class _MetaFs:
         self.view = devstate.Ext4View(self.fs)
 
 
+def under_bookedos(profile: dict, comp: dict):
+    """(identity digest, identity, its signing keys) of the qualified firmware a BookedOS tablet runs on, or None.
+    BookedOS replaces system, product, system_ext and vbmeta and leaves the rest of Boox's firmware as it was: when all of
+    that (and Boox's vendor and odm) is, to the byte, a qualified firmware, only what is replaced again anyway differs."""
+    for ident in profile["identities"]:
+        if ident.get("suffix") != comp["suffix"] or ident.get("transform", "none") != "none":
+            continue
+        for pair in ([v, w] for v in profile["avb_keys"]["vbmeta"] for w in profile["avb_keys"]["vbmeta_system"]):
+            digest = devprofile.identity_digest(comp["retained"], comp["vendor"], comp["odm"], pair, comp["suffix"],
+                                                comp["panel"], comp["payload"], "none")
+            if digest == ident.get("identity"):
+                return digest, ident, sorted(pair)
+    return None
+
+
 def run(read, disk_bytes: int, profile: dict, payload_id: str, progress=lambda *_: None) -> Admission:
     a = Admission()
     read = sector_reader(read, limit=disk_bytes)
@@ -199,9 +214,11 @@ def run(read, disk_bytes: int, profile: dict, payload_id: str, progress=lambda *
     if a.refusals:
         return a
 
-    # 4. genuine stock: signatures with pinned keys, every descriptor, one release tag (AGREED.md R2-03)
+    # 4. genuine stock: signatures with pinned keys, every descriptor, one release tag (AGREED.md R2-03). What fails here
+    # refuses the tablet at the end, unless step 5 finds a qualified firmware with BookedOS on it.
     progress("checking Boox's signatures")
     keys = profile["avb_keys"]
+    unsigned = []
     try:
         vb = avb.parse_vbmeta(pr["vbmeta" + s](0, by["vbmeta" + s]["size"]))
         vbs_raw = pr["vbmeta_system" + s](0, by["vbmeta_system" + s]["size"])
@@ -209,26 +226,26 @@ def run(read, disk_bytes: int, profile: dict, payload_id: str, progress=lambda *
         a.refuse(f"vbmeta{s} is not readable ({e})")
         return a
     if not avb.verify_signature(vb) or vb.public_key_sha256 not in keys["vbmeta"]:
-        a.refuse(f"vbmeta{s} is not signed with Boox's key")
+        unsigned.append(f"vbmeta{s} is not signed with Boox's key")
     if vb.flags != 0:
-        a.refuse("verified boot is switched off on this slot (not stock)")
+        unsigned.append("verified boot is switched off on this slot (not stock)")
     chain = avb.verify_chain(vb, vbs_raw, keys["vbmeta_system"], partition_name="vbmeta_system")
     if not chain.ok:
-        a.refuse(f"vbmeta_system{s} does not verify: {chain.error or 'signature, key or pin'}")
+        unsigned.append(f"vbmeta_system{s} does not verify: {chain.error or 'signature, key or pin'}")
     vbs = chain.child if chain.ok else None
     for base in AVB_PARTS_HASH:
         d = vb.partition(base)
         if d is None or not avb.verify_hash(d, pr[base + s]):
-            a.refuse(f"{base}{s} does not match Boox's signature")
+            unsigned.append(f"{base}{s} does not match Boox's signature")
     for base in AVB_PARTS_TREE:
         d = (vb.partition(base) or (vbs.partition(base) if vbs else None))
         if d is None or not avb.verify_hashtree(d, logical[base]):
-            a.refuse(f"{base}{s} does not match Boox's signature")
+            unsigned.append(f"{base}{s} does not match Boox's signature")
     tags = avb.tags_agree(avb.release_tags([x for x in (vb, vbs) if x]))
     a.facts["release_tag"] = tags.tag if tags.agree else None
-    a.facts["chain"] = "authentic" if not a.refusals else "not authentic"
+    a.facts["chain"] = "authentic" if not (a.refusals or unsigned) else "not authentic"
     if not tags.agree:
-        a.refuse("the signed build fingerprints disagree (mixed releases)")
+        unsigned.append("the signed build fingerprints disagree (mixed releases)")
 
     # 5. the identity (AGREED.md R2-01, R3-02): same on every unit of a build with the same history
     progress("computing the firmware identity")
@@ -252,6 +269,13 @@ def run(read, disk_bytes: int, profile: dict, payload_id: str, progress=lambda *
         if digest == ident.get("identity"):
             a.identity, a.matched = digest, ident
             break
+    if a.matched is None and unsigned:
+        got = under_bookedos(profile, comp)
+        if got:
+            a.identity, a.matched, comp["keys"] = got
+            a.facts["over_bookedos"], unsigned = True, []
+    for why in unsigned:
+        a.refuse(why)
     if a.matched is None and not a.refusals:
         a.refuse("this Boox firmware has not been qualified for BookedOS yet; nothing was changed. The log lists its "
                  "identity so it can be checked")

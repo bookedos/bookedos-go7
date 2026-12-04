@@ -17,8 +17,8 @@ android {
         targetSdk = 36
         // Raise versionCode with any change the launcher shows (name, icon): it keeps its own cache of both (2026-10-11:
         // the new icon stayed the old one in the drawer until this was raised; the clock's build file says the same).
-        versionCode = 18
-        versionName = "0.1.15"
+        versionCode = 19
+        versionName = "0.1.16"
     }
 
     buildTypes {

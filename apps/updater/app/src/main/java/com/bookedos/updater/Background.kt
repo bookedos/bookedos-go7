@@ -82,8 +82,8 @@ class CheckJob : JobService() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
             CheckJob.schedule(context)
-            // The engine's own word at a start often comes before this app may start, and is then dropped (2026-12-02:
-            // the first-start check code never showed); what it published is read here too. Told once either way.
+            // The engine's own word at a start often comes before this app may start, and is then dropped (2026-12-02);
+            // what it published is read here too. Told once either way.
             EngineReceiver.tell(context)
         }
     }
@@ -96,18 +96,10 @@ class CheckJob : JobService() {
         }
 
         companion object {
-        /** What the engine last published that the person has not been told: the install check code, an update's result. */
+        /** What the engine last published that the person has not been told: an update's result. (The install check code is on
+            setup's first screen only, NoticeProvider.) */
         fun tell(context: Context) {
             val updates = Updates(context)
-            // the installer's first-start check: the code the person types into the installer on the computer, told once
-            (updates.status()?.get("install_check") as? Map<*, *>)?.let { ic ->
-                val code = ic["code"] as? String
-                if (code != null && code.length == 6 && code != updates.toldInstallCode) {
-                    updates.toldInstallCode = code
-                    Notices.show(context, "BookedOS started. Check code: ${code.substring(0, 3)} ${code.substring(3)}",
-                        "Type this code into the installer on your computer.")
-                }
-            }
             val last = (updates.status()?.get("history") as? List<*>)?.lastOrNull() as? Map<*, *> ?: return
             val at = last["at"] as? String ?: return
             if (at == updates.toldHistoryAt) return

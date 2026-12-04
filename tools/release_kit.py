@@ -29,7 +29,7 @@ SRC = BASE / "bookedos-installer"
 TOP = ["Start on Mac.command", "Start on Windows.bat", "start-on-linux.sh", "README.md"]
 # kit 3.4: the any-firmware modules (the any-firmware design) beside the installer
 MODULES = ["anyfw.py", "admit.py", "assemble.py", "avbverify.py", "capture.py", "devprofile.py", "devstate.py",
-           "ext4ro.py", "gptcheck.py", "install.py", "lpmeta.py", "session.py", "takecapture.py", "txlog.py"]
+           "diag.py", "ext4ro.py", "gptcheck.py", "install.py", "lpmeta.py", "session.py", "takecapture.py", "txlog.py"]
 FILES = ["bookedos.py", "wholedisk.py"] + MODULES + ["payload", "tests"]
 SHIP = TOP + FILES
 SKIP_NAMES = {".DS_Store", "__pycache__", ".state"}

@@ -28,7 +28,7 @@ class Dev:
         if self.bad is not None and off <= self.bad < off + len(data):
             self.disk[self.bad] ^= 1
 
-    def erase(self, off, n):
+    def erase(self, off, n, progress=lambda *_: None):
         self.disk[off:off + n] = b"\0" * n
 
 

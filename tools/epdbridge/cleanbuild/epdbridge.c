@@ -823,6 +823,12 @@ static int suw_quiet(void) {
 }
 static int want_clean = 0; static int switch_full_next = 0;   /* the next settled paint goes out whole-screen full-mode: an app switch that changes the darkness curve */
 static int want_full = 0;
+/* Manual refresh only (2026-12-04, a 1.1.6 user: the switch "does not appear to be respected"). The person's own choice: the
+   settings app's file says full_every=-1. Its own state, as full_every is also pinned to -1 while the notes app is in front and
+   epd.override is read after the app's file. On: nothing the daemon decides by itself is a full-mode clean; what changed is
+   still painted, in partials. flash_owed: the next whole-screen repaint is a full one all the same: the person asked for
+   it, or it is the first after sleep, the lock screen, boot, an inverted panel or a controller reset. */
+static int clean_manual = 0, conf_manual = 0, flash_owed = 0;
 static int pending;   /* defined with the region detector below */
 static int sleep_stage = 0; static double sleep_at = 0; static int sleep_frames = 0;
 static int sleep_purpose = 1;   /* 1 sleep, 2 restart, 3 power off, 4 shutdown started elsewhere (only freeze) */
@@ -944,6 +950,7 @@ static int unlock_holds = 0; static double unlock_hold_t0 = 0, unlock_hold_cap =
 static int boot_lock_started = 0, boot_lock_shown = 0, boot_rewakes = 0, wake_tries = 0;   /* boot race + wake retry state */
 static int have_prev;   /* the screencap detector's memory, defined with it far below */
 static void tapcheck_touch_down(void);   /* the tap check's own picture of the screen, taken as the finger lands (defined with the detector) */
+static double page_hold_until = 0, page_look_from = 0;   /* a commanded page turn's hold (page_hold), and the press whose page is still to be seen on the glass (0: none) */
 static double hold_until = 0; static int hold_paint_on_expiry = 0; static int settle_retry = 0; static double late_full_at = 0;   /* one whole-screen partial repaint a second after a transition whose system bars slide in after the first paint */   /* a transient hold that ran out without its release event still paints what is there */   /* short freeze while a transient (stock shade under our gesture) is replaced */
 /* look_again (2026-11-11): when refresh_rect refuses a light picture over a dark page of the same app until a second look
    (0.4 s on), the moment that look is due. The settle tries again then whether or not another frame arrives: a page
@@ -1818,6 +1825,19 @@ static void ring_dilate_v_ref(const unsigned char *in, unsigned char *out, unsig
         if (y - R - 1 >= 0 && in[(size_t)(y - R - 1) * w + x]) cnt--;
         if (y >= 0) out[(size_t)y * w + x] = cnt > 0; } }
 }
+/* page_hold: whether a settle waits for a commanded page turn's hold to end. The panel refuses every update during the hold,
+   and a settle refused there was never tried again: the new page stayed off the glass until some later repaint. An app that
+   paints its own pages sends its own update through the hold, and its settles are left as they are. */
+static int page_hold_waits(double t, double until, int own_pages) { return !own_pages && t < until; }
+/* Whether a page turn commanded at [from] has put nothing on the glass 0.5 s after its hold ended ([sent]: the last update). */
+static int page_unseen(double t, double from, double hold_s, double sent) { return from > 0 && t - from >= hold_s + 0.5 && sent < from; }
+/* How many settled paints between two counted cleans, 0 for none. Manual refresh only: none, our own pages included. */
+static int clean_every(int manual, int own_pages, int full_every_, int leaves_residue) {
+    if (manual) return 0;
+    return own_pages ? 8 : full_every_ < 0 ? 0 : full_every_ > 0 ? full_every_ : leaves_residue ? 10 : 0;
+}
+/* Whether a whole-screen repaint goes out as a partial: Manual refresh only, and no flash is owed (see flash_owed). */
+static int repaint_soft(int manual, int waking, int owed) { return manual && !waking && !owed; }
 /* HOSTTEST END rules_pure */
 /* page_narrow: the picture the app's last whole-page update put on the panel (luma, one byte a pixel) */
 static unsigned char *page_ref = NULL; static int page_ref_ok = 0;
@@ -3115,7 +3135,7 @@ static void ering_quality_tick(double t) { SECT("ering_quality_tick");
        clean 3 s after that (traced 2026-10-06). No whole-screen repaint of the daemon's follows: the app paints its page. */
     if (cfg_wake_clean && unlock_hold_cap > 0 && !boot_home_wait && selfclean_pkg(fg_pkg) && !in_keyguard
         && (long)(qreq_r - qreq_l + 1) * (qreq_b - qreq_t + 1) >= (long)SCREEN_W * SCREEN_H * 9 / 10) {
-        unlock_hold_cap = 0; hold_until = 0; want_full = 0; wake_flash = 0; late_full_at = t + 1.2;
+        unlock_hold_cap = 0; hold_until = 0; want_full = 0; flash_owed = 0; wake_flash = 0; late_full_at = t + 1.2;
         fprintf(stderr, "epdbridge: unlock: the app asked for its page after %.2f s, painting it\n", t - unlock_hold_t0);
     }
     /* A page hold (a side-button turn: refresh_rect refuses everything for page_hold_ms) used to count as eight failed
@@ -4016,7 +4036,7 @@ static void trigger_tick(void) { SECT("trigger_tick");
     snprintf(trigger_val, sizeof trigger_val, "%s", b);
     fprintf(stderr, "epdbridge: full refresh requested by the app\n");
     dirty = 0; burst = 0;
-    if (sys_dark()) sys_dark_clean(now(), "the Clean tile"); else refresh(WAVE_GC16, 1);
+    if (sys_dark()) sys_dark_clean(now(), "the Clean tile"); else if (refresh(WAVE_GC16, 1) != 0 && clean_manual && !screen_off && !sleeping) { want_full = 1; flash_owed = 1; }   /* refused, the panel was busy: with Manual refresh only no other clean will come, so this one goes once it is free */
 }
 /* ---- refresh modes (the adjustable part Onyx kept in its own settings) ----
    quality : driver-chosen waveform on every frame, clean text, slower motion
@@ -4200,7 +4220,7 @@ static void parse_conf(const char *path) {
         else if (!strcmp(k, "full_every")) { int fe = atoi(v);
             if (fe < 0) fe = -1;   /* -1: never clean on a timer at all (the app's "Manual refresh only"); 0: automatic */
             if (fe > 50) { fprintf(stderr, "epdbridge: full_every %d is above Onyx's max of 50, clamping\n", fe); fe = 50; }
-            full_every = fe; }
+            conf_manual = fe < 0; full_every = fe; }
         else if (!strcmp(k, "a2_full")) a2_full = atoi(v);
         else if (!strcmp(k, "verbose")) verbose = atoi(v);
         else if (!strcmp(k, "supply_guard")) cfg_supply_guard = atoi(v);   /* 1 (default) re-send updates cut by the panel supply timer, 0 log only, 2 test: re-send as sent */
@@ -4616,7 +4636,8 @@ static void load_conf(void) {
     cfg_cover_close = 1; cfg_cover_open = 1; cfg_cover_delay_ms = 0; cfg_cover_skip_lock = 0; cfg_cover_home = 0; cfg_cover_open_any = 0; cfg_skip_swipe = 1; cfg_cover_app[0] = 0; cfg_power_app[0] = 0;
     snprintf(cfg_java_renderers, sizeof cfg_java_renderers, "auto");
     n_enh_rules = 0; enh_default = ENH_OFF; enh_invert_default = 0; enh_gray_pct = 12; enh_dark_default = 0;
-    if (path) parse_conf(path);
+    conf_manual = 0; if (path) parse_conf(path);
+    clean_manual = conf_manual;   /* the app's file alone: see clean_manual */
     if (have_ovr) parse_conf(OVR_FILE);
     /* a removed key means the default (daemon-rules.sh's "new" only removes the line). Set only for a key neither file
        names, and only now: the state poller's thread reads the sleep timers' keys, and a default written before the
@@ -4647,8 +4668,8 @@ static void load_conf(void) {
        first stroke of a session (plot_worst_ms 30 -> 52) for no reason. */
     nib_build(); nib_cov_build();
     if (fb_dump_due && drm > 0) { fb_dump_due = 0; fb_dump_all(); }   /* fb_dump: at the reload that asked for it */
-    fprintf(stderr, "epdbridge: config own_ui=%d mode=%s settle=%d full_every=%d burst=%d apps=%d live=%d idle_clean=%d switch_clean=%d bold=%d contrast=%d a2_full=%d web_gate=%dms%s\n", cfg_own_ui,
-            mode_names[mode_default], settle_ms, full_every, burst_ms, n_app_modes, cfg_live, idle_clean_s, clean_on_switch, cfg_bold, cfg_contrast, a2_full, web_gate_ms,
+    fprintf(stderr, "epdbridge: config own_ui=%d mode=%s settle=%d full_every=%d manual=%d burst=%d apps=%d live=%d idle_clean=%d switch_clean=%d bold=%d contrast=%d a2_full=%d web_gate=%dms%s\n", cfg_own_ui,
+            mode_names[mode_default], settle_ms, full_every, clean_manual, burst_ms, n_app_modes, cfg_live, idle_clean_s, clean_on_switch, cfg_bold, cfg_contrast, a2_full, web_gate_ms,
             have_ovr ? " [override active]" : "");
     /* Re-apply the mode NOW, against the config just read. Without this a waveform key
        (wave_live, wave_small, wave_big, wave_dither) sat in the file doing nothing until the
@@ -5649,12 +5670,24 @@ static void app_cmd(const char *cmd) {
 /* EinkBro's page jump, system-wide: the app scrolls however it likes (Chromium animates a PAGE_DOWN over
    ~200 ms, a gesture drags), the panel sees none of it, and the settle paints the finished page once in
    the app's quality waveform. Applied to every commanded page action; a finger drag is untouched. */
-static void page_hold(double t) { if (cfg_page_hold_ms > 0) { double u = t + cfg_page_hold_ms / 1000.0; if (u > hold_until) hold_until = u; pending = 0; } }
+/* 2026-12-04 (a 1.1.6 user, KOReader: a page turned with a button stayed off the glass once the screen had not been touched
+   for a few seconds): the settle waits for the hold to end (page_hold_waits) and a change still owed stays owed, or the next
+   page's diff starts from a page the glass never had. Not for an app that paints its own pages. */
+static int paints_own_pages(void) { return selfclean_pkg(fg_pkg) || owned_pkg(fg_pkg); }
+static void page_hold(double t) {
+    if (!paints_own_pages()) page_look_from = t;
+    if (cfg_page_hold_ms <= 0) return;
+    double u = t + cfg_page_hold_ms / 1000.0; if (u > hold_until) hold_until = u;
+    if (paints_own_pages()) { pending = 0; return; }
+    page_hold_until = u; if (pending && !dirty) settle_retry = 1;
+}
 static int page_gap_ok(double t) {
     /* queued presses: a second page turn inside the gap while the panel is still driving the first
        one would advance two pages after one visible update; drop it and say so */
     if (t - last_page_action < cfg_btn_min_gap_ms / 1000.0 && driver_busy(t)) return 0;
-    last_page_action = t; page_hold(t); return 1;
+    last_page_action = t; page_hold(t);
+    light_tap_at = 0;   /* a button turned this page, not the tap before it: light_all's clean answers taps, and each press within 3 s of one was a full flash */
+    return 1;
 }
 static void btn_run(const char *slot, const char *action, double t, int repeat_n) {
     char line[220]; const char *delivered = "";
@@ -5674,7 +5707,7 @@ static void btn_run(const char *slot, const char *action, double t, int repeat_n
         int down = !strcmp(action, "scroll_down") ^ flip;
         if (!page_gap_ok(t)) delivered = "dropped: panel still busy with the last scroll";
         else { app_cmd(down ? "scroll_down" : "scroll_up"); delivered = down ? "scroll gesture down (accessibility service)" : "scroll gesture up (accessibility service)"; }
-    } else if (!strcmp(action, "refresh")) { want_full = 1; dirty = 1; last_frame = t; delivered = "whole-screen clean";
+    } else if (!strcmp(action, "refresh")) { want_full = 1; flash_owed = 1; dirty = 1; last_frame = t; delivered = "whole-screen clean";
     } else if (!strcmp(action, "page_refresh")) {
         if (!page_gap_ok(t)) delivered = "dropped: panel still busy";
         else { send_key(flip ? KEY_PAGEUP : KEY_PAGEDOWN); deferred_full_at = t + 0.8; delivered = "PAGE_DOWN key, then a clean"; }
@@ -5759,7 +5792,7 @@ static void btn_event(int which, int value, double t) {
     }
 }
 static void buttons_tick(double t) {
-    if (deferred_full_at > 0 && t >= deferred_full_at && !driver_busy(t)) { deferred_full_at = 0; want_full = 1; dirty = 1; last_frame = t; }
+    if (deferred_full_at > 0 && t >= deferred_full_at && !driver_busy(t)) { deferred_full_at = 0; want_full = 1; flash_owed = 1; dirty = 1; last_frame = t; }
     if (adjust_mode) {
         if (btn[0].down && btn[1].down && both_down_at > 0 && !both_fired && t - both_down_at >= cfg_btn_hold_ms / 1000.0) { both_fired = 1; send_key(KEY_ESC); }
         for (int w = 0; w < 2; w++) {
@@ -6827,7 +6860,7 @@ static void verify_tick(double t) {
     /* a dark clean on its way over this box repaints it whole: the repair would only go out first and hold the clean back
        (2026-10-18: a repair of 1216x176 went 0.4 s before the clean of the Lock screen page, which then waited 1.2 s more) */
     if (dc_l >= 0 && dc_l <= (int)vfy_l && dc_t <= (int)vfy_t && dc_r + 1 >= (int)(vfy_l + vfy_w) && dc_b + 1 >= (int)(vfy_t + vfy_h)) { vfy_sent = 0; vfy_cut = 0; vfy_attempt = 0; return; }
-    unsigned l = vfy_l, tp = vfy_t, w = vfy_w, h = vfy_h; int wave = vfy_wave, full = vfy_attempt >= (a2_ghost ? 1 : 3);
+    unsigned l = vfy_l, tp = vfy_t, w = vfy_w, h = vfy_h; int wave = vfy_wave, full = vfy_attempt >= (a2_ghost && !clean_manual ? 1 : 3);
     vfy_sent = 0; vfy_cut = 0;
     if (full) { vfy_repairs++; vfy_attempt = 0; refresh_rect(wave_big, 1, l, tp, w, h); }
     else { vfy_attempt++; settled_send = 1; refresh_rect(wave, 0, l, tp, w, h); settled_send = 0; }
@@ -7023,7 +7056,7 @@ static void health_tick(void) {
         last_reset = t;
         if (resets >= 3) {
             fprintf(stderr, "epdbridge: controller stuck %d times, backing off and redrawing whole screen\n", resets);
-            resets = 0; busy_until = t + 2.0; want_full = 1; pending = 0;
+            resets = 0; busy_until = t + 2.0; want_full = 1; flash_owed = 1; pending = 0;
         }
     }
 }
@@ -7484,7 +7517,7 @@ static int refresh(int wave, int full) {
                 dark_page_mode = 0; ring_marked = 0;
                 if (sys_dark_on()) want_clean = 0;   /* dark_sys: the switch's own clean would be a second flash 0.6 s on (2026-10-07): this pass is it */
                 if (sys_dark_on() && !selfclean_pkg(fg_pkg) && !owned_pkg(fg_pkg)) want_full = 0;   /* ... and the repaint the first look armed (dark_sys; the reader and the pen apps keep their own) */
-                int rr = refresh_rect(WAVE_GC16, 1, 0, 0, SCREEN_W, SCREEN_H);
+                int rr = refresh_rect(WAVE_GC16, !clean_manual, 0, 0, SCREEN_W, SCREEN_H);
                 busy_until = now() + wave_gate(WAVE_GC16);
                 return rr;
             }
@@ -7552,7 +7585,7 @@ static void plane_from_compositor(const char *why) {
    saw nothing, 2026-10-12; the drawer then went out in strips and kept the home screen's remains) */
 static int light_sys_wants(double t, int keys, unsigned w, unsigned h) {
     if (cfg_light_one_deep && light_second_at > 0) return 0;   /* light_one_deep: the pending second pass carries this change */
-    if (live_mode) return 0;   /* the live finder: a big change is the picture moving, not a new screen (camera plan) */
+    if (clean_manual || live_mode) return 0;   /* the live finder: a big change is the picture moving, not a new screen (camera plan) */
     return cfg_light_sys && !suw_quiet() && !wipe_owed && !ink_owed && !switch_full_next && !night_theme_now() && !in_keyguard && !keys && !t_down && !pen_down &&
         light_scope_now(t) && !selfclean_pkg(fg_pkg) && !owned_pkg(fg_pkg) && light_big(w, h, SCREEN_W, SCREEN_H) && t - light_sys_at > 1.0;
 }
@@ -7622,7 +7655,7 @@ static int plane_fill_white(unsigned l, unsigned t, unsigned w, unsigned h) {
 }
 static int detect_merge(void);
 static int pre_wipe_ok(void) {
-    return cfg_pre_wipe && !cfg_light_early && cfg_light_sys && glass_ok && light_ref_ok && light_dark_px >= cfg_wipe_min && !night_theme_now() && !in_keyguard && !own_ui && !wipe_owed &&
+    return !clean_manual && cfg_pre_wipe && !cfg_light_early && cfg_light_sys && glass_ok && light_ref_ok && light_dark_px >= cfg_wipe_min && !night_theme_now() && !in_keyguard && !own_ui && !wipe_owed &&
         light_scope_now(now()) && !selfclean_pkg(fg_pkg) && !owned_pkg(fg_pkg) && !secure_guard_on();
 }
 static void pre_wipe_try(double t) {
@@ -8630,7 +8663,7 @@ static int dark_overlay_now2(double t, const char *why, int from_plane) {
     /* dark_sys (2026-10-07: "good amount of ghosting using dark mode with app drawer and going into settings
        menus"): in Dark theme every app's dark screen gets this, our own pages too; the pen apps keep their own */
     int sys = sys_dark_on() && !owned_pkg(fg_pkg) && !selfclean_pkg(fg_pkg);
-    if (!(selfclean_pkg(fg_pkg) || sys) || in_keyguard || (own_ui && !sys) || owned_lock || pen_down || screen_off || sleeping) return 0;
+    if (!(selfclean_pkg(fg_pkg) || (sys && !clean_manual)) || in_keyguard || (own_ui && !sys) || owned_lock || pen_down || screen_off || sleeping) return 0;
     const int clean_pending = dc_l >= 0 && !dc_plain;   /* read before the fields below are set: a clean on its way stays one */
     if (from_plane) { if (!fb_map || !fb_writable || !plot_fb() || !plane_mostly_dark(0, 0, SCREEN_W, SCREEN_H, 60)) return 0; }
     else if (!sc_pix_ok || t - sc_pix_at > 0.6 || !fb_map || !fb_writable) { if (sys && cfg_send_trace) fprintf(stderr, "epdbridge: dark page (Dark theme): %s not taken: picture ok %d age %.2f fb %d\n", why, sc_pix_ok, t - sc_pix_at, fb_writable); return 0; }
@@ -8721,7 +8754,7 @@ static int dark_overlay_try(double t, const char *why) {
     st_try0 = now();
     int sys = sys_dark_on() && !owned_pkg(fg_pkg) && !selfclean_pkg(fg_pkg);   /* dark_sys, as in dark_overlay_now */
     if (!cfg_dark_clean || !cfg_dark_clean_whole || !cfg_dark_ring || !cfg_dark_gld || cfg_dark_push || !gld16_loaded()) return 0;
-    if (!(selfclean_pkg(fg_pkg) || sys) || in_keyguard || (own_ui && !sys) || owned_lock || pen_down || screen_off || sleeping || !fb_map || !fb_writable || !plot_fb()) return 0;
+    if (!(selfclean_pkg(fg_pkg) || (sys && !clean_manual)) || in_keyguard || (own_ui && !sys) || owned_lock || pen_down || screen_off || sleeping || !fb_map || !fb_writable || !plot_fb()) return 0;
     if (!dark_page_mode && !(sys && plane_mostly_dark(0, 0, SCREEN_W, SCREEN_H, 60))) return 0;
     ring_src = fb_map; ring_src_pitch = fb_pitch; ring_src_w = fb_w; ring_src_h = fb_h; ring_src_fd = fb_dmabuf;
     int bands = 0, ch = ring_rows_changed(0, 0, SCREEN_W, SCREEN_H, &bands); st_rows1 = now();
@@ -9335,7 +9368,7 @@ static int gld16_loaded(void) {
 }
 /* dark_wipe: as pre_wipe, on a dark screen in Dark theme: the old screen's changed box to black in the dark-mode table */
 static int dark_wipe_ok(void) {
-    return cfg_dark_wipe && sys_dark_on() && cfg_dark_clean && cfg_dark_ring && cfg_dark_gld && !cfg_dark_push && gld16_loaded() && ring_prev && !in_keyguard && !own_ui && !owned_lock &&
+    return !clean_manual && cfg_dark_wipe && sys_dark_on() && cfg_dark_clean && cfg_dark_ring && cfg_dark_gld && !cfg_dark_push && gld16_loaded() && ring_prev && !in_keyguard && !own_ui && !owned_lock &&
         !selfclean_pkg(fg_pkg) && !owned_pkg(fg_pkg) && !secure_guard_on() && dark_page_mode;
 }
 static void dark_wipe_try(double t) {
@@ -9384,7 +9417,7 @@ static int tap_band_hold(double t, unsigned l, unsigned tp, unsigned w, unsigned
    between keys; while typing, the type_wave DU paints and the one GC16 pass after the keys stop carry the field instead. */
 static int keys_tap(void) { return (kb_file >= 0 ? kb_file : ime_was_up) && type_down_low && type_down_at > 0 && now() - type_down_at < 2.0; }
 static int light_early_ok(void) {
-    return cfg_light_early && cfg_light_sys && !suw_quiet() && !night_theme_now() && !keys_tap() && !in_keyguard && !own_ui && !owned_lock && !selfclean_pkg(fg_pkg) && !owned_pkg(fg_pkg) &&
+    return !clean_manual && cfg_light_early && cfg_light_sys && !suw_quiet() && !night_theme_now() && !keys_tap() && !in_keyguard && !own_ui && !owned_lock && !selfclean_pkg(fg_pkg) && !owned_pkg(fg_pkg) &&
         !secure_guard_on() && !pen_down && !screen_off && !sleeping && !wipe_owed && light_second_at == 0 && !ink_owed;
 }
 static void light_early_try(double t) {
@@ -9400,7 +9433,7 @@ static void light_early_try(double t) {
     else if (cfg_dark_early_cut > 0) { cut_set(cfg_cut_normal); cut_restore_at = 0; }
 }
 static int dark_early_ok(void) {
-    return cfg_dark_early && !keys_tap() && sys_dark_on() && cfg_dark_clean && cfg_dark_ring && gld16_loaded() && !in_keyguard && !own_ui && !owned_lock &&
+    return !clean_manual && cfg_dark_early && !keys_tap() && sys_dark_on() && cfg_dark_clean && cfg_dark_ring && gld16_loaded() && !in_keyguard && !own_ui && !owned_lock &&
         !selfclean_pkg(fg_pkg) && !owned_pkg(fg_pkg) && !secure_guard_on() && dark_page_mode && !pen_down && !screen_off && !sleeping;
 }
 static void dark_early_try(double t) {
@@ -9958,7 +9991,7 @@ static int refresh_rect(int wave, int full, unsigned left, unsigned top, unsigne
        held the page's early paint). A partial of a list-wide band on a dark page within 0.8 s of a tap is held 0.5 s, sent
        then if the screen did not move on, dropped if it did. Never the apps' own requests, the pen or our own pages. */
     if (!full && !pen_down && !own_ui && send_src != SRC_RING && send_src != SRC_RESEND && send_src != SRC_LIVE && !live_sending_now && tap_band_hold(now(), u.left, u.top, u.width, u.height, "a partial")) return 0;
-    if (cfg_switch_one && !full && sys_dark_on() && !in_keyguard && !own_ui && !pen_down && send_src != SRC_LIVE && send_src != SRC_SLEEP && !sleeping && !screen_off && (now() - light_fg_at < 1.5 || now() < switch_hold_until)) {
+    if (cfg_switch_one && !clean_manual && !full && sys_dark_on() && !in_keyguard && !own_ui && !pen_down && send_src != SRC_LIVE && send_src != SRC_SLEEP && !sleeping && !screen_off && (now() - light_fg_at < 1.5 || now() < switch_hold_until)) {
         switch_holds++; dirty = 1;   /* switch_one: the deep clean carries it */
         if (switch_hold_until == 0) switch_hold_until = now() + 2.5;
         if (dc_l < 0) {   /* the one clean, scheduled now: dark_clean_tick sends it once the new screen's frames have stopped */
@@ -10880,7 +10913,7 @@ static void eng_feed(double t) {
     }
     pthread_mutex_unlock(&eng_m);
     if (changed) { eng_p = eng_policy((enum eng_mode)(eng_safe_forced ? ENG_SAFE : mode), (enum eng_goal)goal, eng_c.act, eng_c.confidence); eng_apply_policy(); }
-    if (hint && mode == ENG_ADAPTIVE && !eng_safe_forced) { want_full = 1; if (verbose) fprintf(stderr, "epdbridge: engine: ghost estimate past %d, one whole-screen clean\n", eng_s.clean_threshold); }
+    if (hint && mode == ENG_ADAPTIVE && !eng_safe_forced && !clean_manual) { want_full = 1; if (verbose) fprintf(stderr, "epdbridge: engine: ghost estimate past %d, one whole-screen clean\n", eng_s.clean_threshold); }
     if (eng_files_dirty && eng_prof && cfg_engine_mod_profiles) eng_state_save(t, 0, "periodic");
 }
 /* The Lab's two text files, written by the stats thread when something changed (at most every 0.7 s). */
@@ -11214,7 +11247,7 @@ int main(int argc, char **argv) {
             /* An app that never stops drawing (a spinner, a ticker, an animation under the text) never settles, so
                the residue from a scroll inside it never got its cleanup. After 4 s of two-tone residue, once the
                finger is off, the cleanup goes out between two frames. */
-            if (a2_dirty && a2_full && a2_first_at > 0 && t - a2_first_at > 4.0 && !live_mode && !finger_motion(t) && !pen_down && !PLOTTER_OWNS && t >= busy_until && !driver_busy(t)) { refresh_union_full(1); if (regions) detect_region(); }
+            if (!clean_manual && a2_dirty && a2_full && a2_first_at > 0 && t - a2_first_at > 4.0 && !live_mode && !finger_motion(t) && !pen_down && !PLOTTER_OWNS && t >= busy_until && !driver_busy(t)) { refresh_union_full(1); if (regions) detect_region(); }
             if (verbose && own_live && !(live_now && t - last_live > live_every && t >= busy_until && !driver_busy(t)))
                 fprintf(stderr, "epdbridge: own_live wait: live_now=%d since_live=%.3f busy=%.3f drv=%d quiet=%.3f burst=%d\n", live_now, t - last_live, busy_until > t ? busy_until - t : 0.0, driver_busy(t), switch_quiet_until > t ? switch_quiet_until - t : 0.0, burst);
             int lt = cfg_live_trace && (t_down || finger_motion(t)) && t - live_trace_at >= 0.05;   /* live_trace: this frame's decision, logged below */
@@ -11707,6 +11740,9 @@ int main(int argc, char **argv) {
             if (!secure_guard_on() || in_keyguard || own_ui || screen_off || sleeping || t - secure_look_at > 3.0) secure_look_at = 0;
             else if (!dirty && !pending && !STROKING && !pen_down && !t_down && t - last_frame > settle_ms / 1000.0 && t >= busy_until && !driver_busy(t)) { secure_look_at = 0; secure_look_now = 1; dirty = 1; burst_t0 = t; }
         }
+        /* a commanded page turn that has sent nothing: one look at the compositor's picture, through sc_recheck's settle */
+        if (page_unseen(t, page_look_from, cfg_page_hold_ms / 1000.0, last_sent)) { page_look_from = 0; sc_check_last = 0; sc_recheck_at = t; fprintf(stderr, "epdbridge: page turn: nothing sent since the press, looking at the screen once\n"); }
+        else if (last_sent >= page_look_from) page_look_from = 0;
         if (sc_recheck_at > 0 && t >= sc_recheck_at) {
             if (!cfg_sc_recheck || in_keyguard || own_ui || screen_off || sleeping || t - sc_recheck_at > 3.0) sc_recheck_at = 0;
             else if (booted && regions == 2 && !dirty && !pending && !STROKING && !pen_down && !t_down && qreq_l < 0 && !dc_stage && dc_l < 0 && t >= busy_until && t >= hold_until) { sc_recheck_at = 0; sc_rechecks++; sc_recheck_now = 1; dirty = 1; }
@@ -11797,7 +11833,7 @@ int main(int argc, char **argv) {
         }
         { static double twp = 0; double dt = twp > 0 && t - twp < 0.2 ? t - twp : 0; twp = t;
           if (dirty && keys_now && !STROKING) { if (!sg_coord) tw_ledger += dt; else if (t < busy_until) tw_busy += dt; else if (!sg_quiet) tw_debounce += dt; } }
-        if (dirty && !STROKING && !dc_stage && !own_scroll_hold && !writing_now && sg_coord && sg_quiet && t >= busy_until && !driver_busy(t)
+        if (dirty && !STROKING && !dc_stage && !own_scroll_hold && !writing_now && sg_coord && sg_quiet && t >= busy_until && !driver_busy(t) && !page_hold_waits(t, page_hold_until, paints_own_pages())
             && !(early_cap_wait(t, last_frame) && !(finish_ready && !cfg_finish_cap) && !never_settles && !typing_due && !pattern_due && !((cfg_flash_changed == 2 ? cfg_ink_fast : cfg_light_fast) && glass_ok && !ink_owed && !wipe_owed && light_scope_now(t) && !own_ui) && !(cfg_dark_fast && night_theme_now() && !own_ui && !owned_pkg(fg_pkg) && dc_l < 0) && (early_waits++, 1))) {   /* dark_fast: the dark clean goes from the plane, the capture is not waited for */   /* PIN pad: shorter settle, its frames are few and small; early_cap: its capture is nearly in, the settle waits for it (0.45 s at most) */
             settle_quiet_used = (in_keyguard ? 100 : dark_settle_ms()) / 1000.0; settle_gate_was = busy_until; settle_drv_holds = drv_busy_holds;
             if ((never_settles || typing_due || pattern_due) && t - last_frame <= settle_ms / 1000.0) burst_t0 = t;   /* restart the clock for the next forced paint */
@@ -11820,7 +11856,8 @@ int main(int argc, char **argv) {
                exactly that box with the quality waveform. */
             int ink_recent = PLOTTER_OWNS || (pen_up_at > 0 && t - pen_up_at < 3.0);
             int hands_off = !t_down && t - t_last_ev > 0.5 && !pen_down;
-            int cleanup_due = a2_dirty && (a2_full || burst >= burst_full) && !ink_recent && !live_mode;   /* the live finder: no clean while framing (camera plan) */
+            if (clean_manual) switch_full_next = 0;   /* the new screen is painted, not cleaned */
+            int cleanup_due = !clean_manual && a2_dirty && (a2_full || burst >= burst_full) && !ink_recent && !live_mode;   /* the live finder: no clean while framing (camera plan) */
             /* How often a full clean runs when the mode leaves no two-tone residue to trigger one.
                cleanup_due above needs a2_dirty, and only wave_two_tone() = {DU, A2} ever sets that, so
                Normal and Regal had NO automatic clean at all: their partial updates still accumulate real
@@ -11829,8 +11866,7 @@ int main(int argc, char **argv) {
                a slider (and instead of me telling them to set it for one mode and unset it for another).
                An explicit full_every still wins. 10 matches stock Onyx's "AF 10", a full refresh every
                10 page turns, which is the behaviour this build has been missing since it shipped. */
-            int clean_period = own_ui ? 8 : full_every < 0 ? 0 : (full_every > 0 ? full_every
-                             : ((!wave_two_tone(wave_live) && !wave_two_tone(wave_small)) || cur_dark > 0) ? 10 : 0);   /* darkened pages: the residue of ink-black text shows, so the stock reader's "full refresh every 10 pages" applies whatever the mode (2026-09-17) */   /* our own pages: Regal/GC16 only, nothing to clean, and a periodic whole-screen flash after a slider drag is exactly what they must not do */
+            int clean_period = clean_every(clean_manual, own_ui, full_every, (!wave_two_tone(wave_live) && !wave_two_tone(wave_small)) || cur_dark > 0);   /* darkened pages: the residue of ink-black text shows, so the stock reader's "full refresh every 10 pages" applies whatever the mode (2026-09-17) */   /* our own pages: Regal/GC16 only, nothing to clean, and a periodic whole-screen flash after a slider drag is exactly what they must not do */
             if (selfclean_pkg(fg_pkg)) clean_period = 0;   /* the app schedules its own cleans */
             settled_send = 1;
             /* The reader owns its page: while its own request for the page is waiting (for the previous drive's gate), the
@@ -12045,7 +12081,7 @@ int main(int argc, char **argv) {
         events_tick(t); keys_tick(t); buttons_tick(t); cover_tick(t);
         /* enhancement housekeeping: the driver's invert follows the front app; a trial ends after 6 s */
         if (enh_trial_until > 0 && t >= enh_trial_until) { enh_trial_until = 0; enh_resolve(); fprintf(stderr, "epdbridge: enhance trial over\n"); }
-        if (!IS_PALMA && cur_invert != applied_invert && !sleeping && !screen_off) { applied_invert = cur_invert; int fd = open("/sys/class/sepdc/debug/night_mode", O_WRONLY | O_CLOEXEC); if (fd >= 0) { unsigned char b = (unsigned char)cur_invert; ssize_t wr = write(fd, &b, 1); (void)wr; close(fd); } want_full = 1; fprintf(stderr, "epdbridge: panel invert %d\n", cur_invert); }
+        if (!IS_PALMA && cur_invert != applied_invert && !sleeping && !screen_off) { applied_invert = cur_invert; int fd = open("/sys/class/sepdc/debug/night_mode", O_WRONLY | O_CLOEXEC); if (fd >= 0) { unsigned char b = (unsigned char)cur_invert; ssize_t wr = write(fd, &b, 1); (void)wr; close(fd); } want_full = 1; flash_owed = 1; fprintf(stderr, "epdbridge: panel invert %d\n", cur_invert); }
         if (TICK_DUE(80, 0)) { alarm(45); clearerr(stderr);   /* a loop stalled 45 s dies and is restarted by init; a failed log write must not silence us for good */
             if (TICK_DUE(2400, 0)) { int k = open("/dev/kmsg", O_WRONLY | O_CLOEXEC); if (k >= 0) { dup2(k, 2); close(k); } }
             pen_pump();
@@ -12124,7 +12160,9 @@ int main(int argc, char **argv) {
         {
             int hands_off = !t_down && t - t_last_ev > 0.5 && !pen_down;
             int ink_recent = PLOTTER_OWNS || (pen_up_at > 0 && t - pen_up_at < 3.0);
-            int a2_due = a2_dirty && a2_full && !ink_recent && (hands_off || (a2_first_at > 0 && t - a2_first_at > 4.0));
+            if (clean_manual) want_clean = 0;
+            if (screen_off || sleeping || in_keyguard || boot_hold || !booted) flash_owed = 1;
+            int a2_due = !clean_manual && a2_dirty && a2_full && !ink_recent && (hands_off || (a2_first_at > 0 && t - a2_first_at > 4.0));
             /* A switch clean with nothing left to clean is dropped: the settled pass had just covered the residue,
                and the switch clean then sent a second whole-screen flash 0.75 s after the first, at nearly every
                app switch in Fast mode (the owner's session, 2026-09-14 20:00). "Every switch" (2) still flashes. */
@@ -12139,7 +12177,7 @@ int main(int argc, char **argv) {
                painted partially since the last full pass, which is the residue whatever
                waveform drew it. Guarded on ink_recent so it can never interrupt writing; the
                pen has its own cleanup on a longer timer. */
-            int idle_clean_due = idle_clean_s > 0 && !ink_recent && !live_mode && scrolled_since_clean
+            int idle_clean_due = !clean_manual && idle_clean_s > 0 && !ink_recent && !live_mode && scrolled_since_clean
                                  && (a2_ghost || ux0 >= 0) && t - last_frame > idle_clean_s;
             if (finish_scroll) idle_clean_due = 0;   /* the gated settle owns this request */
             /* A pending whole-screen repaint (a rotation, an unlock, a Refresh press) waited for 0.4 s without frames, and an
@@ -12181,6 +12219,10 @@ int main(int argc, char **argv) {
                 if (ri != -9) { ink_took = 1; want_clean = 0; scrolled_since_clean = 0; a2_dirty = 0; a2_first_at = 0; if (ri == 0 || ri == 1) light_sys_at = t; }
             }
             if (ink_took) { }
+            else if (was_full && repaint_soft(clean_manual, wake_now, flash_owed)) {
+                if (t < hold_until) { }
+                else if (plane_from_compositor("a whole-screen repaint"), refresh_rect(wave_small, 0, 0, 0, SCREEN_W, SCREEN_H) == 0) { want_full = 0; pending = 0; busy_until = now() + wave_gate(wave_small); fprintf(stderr, "epdbridge: manual refresh: a whole-screen repaint sent as a partial\n"); }
+            }
             else if (sys_dark()) sys_dark_clean(t, was_full ? "a whole-screen repaint" : want_clean ? "a switch clean" : "a residue clean");   /* dark_sys */
             else { int was_wake = wake_now && want_full == 1;
             int r = want_full == 1 ? refresh(was_wake ? cfg_wake_wave : wave_big, 1) : refresh_union_full(a2_due && !want_clean);
@@ -12193,6 +12235,7 @@ int main(int argc, char **argv) {
             if (r == 0) { if (verbose) fprintf(stderr, "epdbridge: %s clean\n", want_full == 1 ? "whole-screen" : "idle/switch"); want_full = 0; want_clean = 0; scrolled_since_clean = 0; wake_flash = 0;
                 /* a whole-screen repaint of a dark page (a rotation): the dark clean over the whole screen follows, the quick passes if dark_push (2026-10-01, the owner's ask) */
                 if (was_full && cfg_dark_push && dark_page_mode && cfg_dark_clean && dc_l < 0) { dc_l = 0; dc_t = 0; dc_r = SCREEN_W - 1; dc_b = SCREEN_H - 1; dc_at = t; dc_try0 = 0; fprintf(stderr, "epdbridge: dark page repainted whole: the dark clean follows\n"); } } }
+            if (was_full && !want_full) flash_owed = 0;
         } }
         /* wake_wave2: the second whole-screen pass, once the first is done; a touch, a stroke or the display going off cancels it */
         if (wake2_at > 0) {

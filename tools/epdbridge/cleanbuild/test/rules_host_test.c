@@ -309,6 +309,23 @@ int main(void) {
       CHECK("the whole panel is taken", ring_pic_header_ok(hd2, 16 + (size_t)W * H * 4, 0, 0, W, H, W, H));
       unsigned char hd3[16] = {'E','P','D','P', 1,0,0,0, 100,0, 0,0, 0xF0,0x04, 0x90,0x06};   /* 1264 wide at x 100: past the panel */
       CHECK("a box past the panel's edge is not", !ring_pic_header_ok(hd3, 16 + (size_t)W * H * 4, 100, 0, W, H, W, H)); }
+    /* page_hold (2026-12-04): a page turned with a button in a reader that leaves its painting to the daemon (KOReader): the
+       press at 100.0, the hold to 100.3, the new page's one frame at 100.12 */
+    CHECK("the new page's settle waits for the hold, which would refuse it", page_hold_waits(100.23, 100.3, 0));
+    CHECK("and runs as the hold ends", !page_hold_waits(100.3, 100.3, 0));
+    CHECK("an app that paints its own pages keeps its settles as they were", !page_hold_waits(100.23, 100.3, 1));
+    CHECK("no page turn, no wait", !page_hold_waits(100.0, 0, 0));
+    CHECK("a page that reached the glass gets no second look", !page_unseen(101.0, 100.0, 0.3, 100.31));
+    CHECK("a press that sent nothing is looked at 0.5 s after its hold", page_unseen(100.81, 100.0, 0.3, 99.0) && !page_unseen(100.7, 100.0, 0.3, 99.0));
+    CHECK("no press, no look, however long since the last update", !page_unseen(500.0, 0, 0.3, 99.0));
+    /* Manual refresh only (2026-12-04) */
+    CHECK("manual: no counted clean, our own pages included", clean_every(1, 0, -1, 1) == 0 && clean_every(1, 1, -1, 1) == 0);
+    CHECK("manual is its own state: an interval read later does not bring the cleans back", clean_every(1, 0, 10, 1) == 0 && clean_every(1, 1, 0, 1) == 0);
+    CHECK("not manual: our own pages every 8, also over a pinned -1, as before", clean_every(0, 1, 0, 1) == 8 && clean_every(0, 1, -1, 0) == 8);
+    CHECK("not manual: never, a set interval, automatic 10 or none, as before", clean_every(0, 0, -1, 1) == 0 && clean_every(0, 0, 25, 0) == 25 && clean_every(0, 0, 0, 1) == 10 && clean_every(0, 0, 0, 0) == 0);
+    CHECK("manual: a rotation's repaint is a partial", repaint_soft(1, 0, 0));
+    CHECK("manual: a wake's, and one asked for or owed, is a full one", !repaint_soft(1, 1, 0) && !repaint_soft(1, 0, 1));
+    CHECK("not manual: every whole-screen repaint is a full one, as before", !repaint_soft(0, 0, 0) && !repaint_soft(0, 1, 1));
     printf("%d cases, %d failed\n", cases, fails);
     return fails ? 1 : 0;
 }

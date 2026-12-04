@@ -9,10 +9,15 @@ Reads and writes are in bytes at absolute offsets of the eMMC user area (physica
 import hashlib
 import json
 import sys
+import time
 from pathlib import Path
+
+import diag
 
 SECTOR = 512
 MAX_CHUNK = 16 << 20       # bytes per firehose read or program call
+ERASE_STEP = 1 << 30       # bytes per erase command
+ERASE_WAIT = 180           # seconds the loader has to answer one
 
 
 # Interface claims the USB stack refused in this process (newest last). The EDL tool swallows a refused claim and
@@ -132,6 +137,7 @@ class Session:
             import contextlib, io
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 from edlclient import edl as edlmod
+            diag.listen(self.log)
         finally:
             sys.argv = saved
         from edlclient.Library.api import EDL_ARGS
@@ -182,6 +188,7 @@ class Session:
             self._drop()
             raise SessionError("the flashing loader did not start" + claim_note())
         self.fh = self.api.fh.firehose
+        diag.listen(self.log)                                # parts of the tool imported since set their own again
         self.unit = self._storage_unit()
         if self.unit_expected and self.unit != self.unit_expected:
             self.close()
@@ -190,6 +197,7 @@ class Session:
 
     def _storage_unit(self) -> str:
         info = parse_storage_info(self._call(lambda: self.fh.cmd_getstorageinfo()))
+        self.log("storage chip: " + ", ".join(f"{k} {v}" for k, v in info.items() if k != "serial_num"))
         if info.get("serial_num") is None:
             raise SessionLost("the storage did not report its serial")
         try:
@@ -281,9 +289,51 @@ class Session:
                        f"writing {len(chunk) // SECTOR} sectors at sector {start + pos // SECTOR}")
             pos += len(chunk)
 
-    def erase(self, offset: int, length: int):
+    def erase(self, offset: int, length: int, progress=lambda *_: None):
+        """Erase a range, ERASE_STEP at a time. The tool's own erase command gives the loader about 4 seconds to answer
+        and reads no answer at all as success (2026-12-04, a user's wipe failed on a tablet with another storage chip):
+        here the loader has ERASE_WAIT for each piece, and only its own ACK counts. A piece the loader refuses is
+        overwritten with zeros instead; a piece it never answers ends the session."""
         start, count = self._span(offset, length)
-        self._call(lambda: self.fh.cmd_erase(0, start, count, display=False), bool, f"erasing {count} sectors at sector {start}")
+        done, step, refused, t0 = 0, ERASE_STEP // SECTOR, False, time.monotonic()
+        while done < count:
+            at = start + done
+            n = min(step - at % step, count - done)      # whole pieces of the storage, so a piece never straddles two
+            if not refused:
+                ans = self._call(lambda: self._erase_raw(at, n), lambda r: r is not None,
+                                 f"erasing {n} sectors at sector {at} (no answer in {ERASE_WAIT} s)")
+                if ans != "ACK":
+                    refused = True
+                    self.log(f"erase refused at sector {at}: {ans}; writing zeros instead")
+            if refused:
+                zeros = bytes(MAX_CHUNK)
+                for pos in range(0, n * SECTOR, MAX_CHUNK):
+                    self.program(at * SECTOR + pos, zeros[:min(MAX_CHUNK, n * SECTOR - pos)])
+            done += n
+            progress(done * SECTOR, count * SECTOR)
+        self.log(f"erased {count} sectors at sector {start} in {time.monotonic() - t0:.1f} s" + (", partly with zeros" if refused else ""))
+
+    def _erase_raw(self, start: int, n: int):
+        """The loader's answer to one erase command ("ACK", or its refusal as text), None when it never answers."""
+        fh = self.fh
+        extra = fh.modules.addprogram() if getattr(fh, "modules", None) is not None else ""
+        fh.cdc.flush()
+        fh.cdc.xmlread = True
+        fh.cdc.write(bytes(f'<?xml version="1.0" ?><data>\n<erase SECTOR_SIZE_IN_BYTES="{fh.cfg.SECTOR_SIZE_IN_BYTES}"'
+                           f' num_partition_sectors="{n}" physical_partition_number="0" start_sector="{start}" {extra}/>\n</data>', "utf-8"))
+        buf, end, gone = b"", time.monotonic() + ERASE_WAIT, 0
+        while time.monotonic() < end and gone < 50:
+            t0 = time.monotonic()
+            got = fh.cdc.read(timeout=None)
+            if got:
+                buf += bytes(got)
+                r = fh.xml.getresponse(buf)
+                if "value" in r:
+                    return "ACK" if r["value"] in ("ACK", "true") else "; ".join(fh.xml.getlog(buf)[-3:] + [str(r["value"])])
+            else:                                        # a quiet line takes about a second to say so, a lost one no time
+                gone = gone + 1 if time.monotonic() - t0 < 0.1 else 0
+                time.sleep(0.02)
+        return None
 
     def alive(self) -> bool:
         try:
@@ -299,6 +349,24 @@ class Session:
         try:
             return self._call(lambda: self.fh.cmd_reset("reset_to_edl" if to_edl else "reset")) is not False
         except SessionLost:
+            return False
+        finally:
+            self.close()
+
+    def last_reset_to_edl(self) -> bool:
+        """After a lost command on a tablet that is partly written: wait for whatever the loader still says, then ask it
+        once to restart into EDL mode. Whether it did is seen on USB, not here. Anything it takes for data lands in the
+        range it was already writing, which Restore rewrites."""
+        fh = self.fh
+        if fh is None:
+            return False
+        try:
+            quiet, end = 0, time.monotonic() + 60
+            while quiet < 3 and time.monotonic() < end:
+                quiet = 0 if fh.cdc.read(timeout=None) else quiet + 1
+            fh.cmd_reset("reset_to_edl")
+            return True
+        except Exception:  # noqa: BLE001 the connection may be gone
             return False
         finally:
             self.close()

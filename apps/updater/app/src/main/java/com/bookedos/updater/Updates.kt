@@ -173,11 +173,6 @@ class Updates(context: Context) {
         get() = prefs.getString("told_history_at", "") ?: ""
         set(v) { prefs.edit().putString("told_history_at", v).apply() }
 
-    /** The install check code the person was told about. */
-    var toldInstallCode: String
-        get() = prefs.getString("told_install_code", "") ?: ""
-        set(v) { prefs.edit().putString("told_install_code", v).apply() }
-
     private fun put(f: File, bytes: ByteArray) {
         val tmp = File(f.path + ".tmp")
         FileOutputStream(tmp).use { it.write(bytes); it.fd.sync() }

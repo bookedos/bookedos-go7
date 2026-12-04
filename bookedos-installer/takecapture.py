@@ -7,8 +7,12 @@ decompression, and published durably; the archive is reopened from disk and chec
 import gzip
 import hashlib
 import json
+import os
+import queue
+import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import gptcheck
@@ -29,17 +33,42 @@ def part_name(i):
 
 
 def _read_part(session, start, length, gz_path, level):
-    h1 = hashlib.sha256()
-    with open(gz_path, "wb") as raw:
-        with gzip.GzipFile(fileobj=raw, mode="wb", compresslevel=level, mtime=0) as gz:
-            for pos in range(0, length, STEP):
-                data = session.read(start + pos, min(STEP, length - pos))
-                h1.update(data)
-                gz.write(data)
-        raw.flush()
-    h2 = hashlib.sha256()
-    for pos in range(0, length, STEP):
-        h2.update(session.read(start + pos, min(STEP, length - pos)))
+    """Read one part twice and save it compressed. The computer's work (compressing, saving) runs beside the reading, so
+    the tablet's connection is the only thing waited for. Returns the part's SHA-256."""
+    h1, q, failed = hashlib.sha256(), queue.Queue(maxsize=2), []
+
+    def save():
+        try:
+            with open(gz_path, "wb") as raw:
+                with gzip.GzipFile(fileobj=raw, mode="wb", compresslevel=level, mtime=0) as gz:
+                    while (data := q.get()) is not None:
+                        h1.update(data)
+                        gz.write(data)
+                raw.flush()
+        except BaseException as e:  # noqa: BLE001 raised again on the reading side
+            failed.append(e)
+            while q.get() is not None:      # the reading side must never wait on a full queue
+                pass
+
+    t = threading.Thread(target=save, daemon=True)
+    t.start()
+    try:
+        for pos in range(0, length, STEP):
+            if failed:
+                break
+            q.put(session.read(start + pos, min(STEP, length - pos)))
+        q.put(None)
+        h2 = hashlib.sha256()
+        for pos in range(0, length, STEP):
+            if failed:
+                break
+            h2.update(session.read(start + pos, min(STEP, length - pos)))
+    finally:
+        if t.is_alive():
+            q.put(None)                     # one more end is harmless after the first
+        t.join()
+    if failed:
+        raise failed[0]
     if h1.digest() != h2.digest():
         raise CaptureError("two reads of the same part differ")
     return h1.hexdigest()
@@ -83,19 +112,29 @@ def take(session, dest, disk_bytes, tool, level=1, progress=lambda *_: None, chu
                 "created_local": time.strftime("%Y-%m-%d %H:%M"), "parts": {}}
     n = (disk_bytes + chunk - 1) // chunk
     t0 = time.time()
+    pool, checking = ThreadPoolExecutor(1), []
+
+    def check(i, start, length, gz, raw_sha):
+        if _gz_content_sha(gz) != raw_sha:
+            raise CaptureError(f"part {i}: the archive does not decompress to what was read")
+        txlog.flush_existing(gz)
+        return {"index": i, "offset": start, "size": length, "sha256": raw_sha, "gz_file": gz.name,
+                "gz_size": gz.stat().st_size, "gz_sha256": _file_sha(gz), "verified": "read twice", "entry": session_id}
+
+    def settle(rec):
+        manifest["parts"][str(rec["index"])] = rec
+        txlog.publish(dest / "manifest.json", json.dumps(manifest, indent=1, sort_keys=True).encode())
+
     for i in range(n):
         start, length = i * chunk, min(chunk, disk_bytes - i * chunk)
         gz = dest / part_name(i)
         raw_sha = _read_part(session, start, length, gz, level)
-        if _gz_content_sha(gz) != raw_sha:
-            raise CaptureError(f"part {i}: the archive does not decompress to what was read")
-        txlog.flush_existing(gz)
-        manifest["parts"][str(i)] = {"index": i, "offset": start, "size": length, "sha256": raw_sha,
-                                     "gz_file": gz.name, "gz_size": gz.stat().st_size, "gz_sha256": _file_sha(gz),
-                                     "verified": "read twice", "entry": session_id}
-        txlog.publish(dest / "manifest.json", json.dumps(manifest, indent=1, sort_keys=True).encode())
+        checking.append(pool.submit(check, i, start, length, gz, raw_sha))     # while the next part is read
+        while len(checking) > (1 if i + 1 < n else 0):
+            settle(checking.pop(0).result())
         left = n - i - 1
         progress(i + 1, n, round((time.time() - t0) / (i + 1) * left / 60) if left else 0)
+    pool.shutdown()
     if session.lost:
         raise CaptureError("the connection was lost during the capture")
     manifest["capture"] = {"coherence": 2, "session": session_id, "sahara_witnessed": session.first_mode == "sahara",
@@ -103,8 +142,7 @@ def take(session, dest, disk_bytes, tool, level=1, progress=lambda *_: None, chu
     manifest["finished_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     txlog.publish(dest / "manifest.json", json.dumps(manifest, indent=1, sort_keys=True).encode())
     reopen_check(dest, finished=False)                # the marker goes only once the files on disk have been checked
-    (dest / MARKER).unlink()
-    txlog.flush_existing(dest / "manifest.json")      # also flushes the folder after the marker's removal
+    txlog.remove(dest / MARKER)
     return dest
 
 
@@ -127,9 +165,14 @@ def reopen_check(dest, finished=True, progress=lambda *_: None) -> dict:
         if (p.get("index"), p.get("offset"), p.get("size"), p.get("gz_file")) != (
                 i, i * m["chunk"], min(m["chunk"], m["disk_bytes"] - i * m["chunk"]), part_name(i)):
             raise CaptureError(f"the record of part {i} does not fit its place")
-    for k, p in enumerate(m["parts"].values()):
-        progress(k + 1, len(m["parts"]))
+    def intact(p):
         f = dest / p["gz_file"]
-        if _file_sha(f) != p["gz_sha256"] or _gz_content_sha(f) != p["sha256"]:
-            raise CaptureError(f"{p['gz_file']} does not match its record")
+        return _file_sha(f) == p["gz_sha256"] and _gz_content_sha(f) == p["sha256"]
+
+    with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+        for k, (p, good) in enumerate(zip(m["parts"].values(), pool.map(intact, m["parts"].values()))):
+            progress(k + 1, len(m["parts"]))
+            if not good:
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise CaptureError(f"{p['gz_file']} does not match its record")
     return m

@@ -76,8 +76,8 @@ then Upgrade to BookedOS, step by step.)
 ## 4. First start
 
 The first setup screen ("Let's set you up") shows a 6-digit check code within about a minute. Type it into the
-installer when it asks, so it can confirm the install finished as intended. Already past that screen? Finish the setup,
-then pull down the notifications: the code is there too. (On BookedOS 1.1.5 and earlier it is only in the notifications.)
+installer when it asks, so it can confirm the install finished as intended. Already past that screen? Go back to it, or
+press Enter in the installer to skip the check.
 
 The setup screens ask for language, Wi-Fi and a screen lock. Updates then arrive by themselves; see UPDATES.md.
 

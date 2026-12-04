@@ -13,6 +13,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Opening an APK hands it to the system's installer, which asks the person to allow installing from here. Without
+         this the installer closes itself without a word (2026-12-04, a user: "does nothing"). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- No INTERNET permission: nothing here reaches the network. A provider-backed location (SAF) may use the network
          in the provider's own process, and is labelled as the provider's. -->
 

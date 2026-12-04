@@ -12,6 +12,7 @@ import json
 import os
 import stat
 import sys
+import time
 from pathlib import Path
 
 QUALIFIED = {"apfs", "ext4", "btrfs", "xfs", "ntfs"}   # btrfs and XFS: Linux defaults (CachyOS, Fedora, openSUSE), 2026-12-03
@@ -53,13 +54,41 @@ def _flush_dir(path: Path):
         os.close(fd)
 
 
+def patient(fn, tries=20, wait=0.25, sleep=time.sleep):
+    """fn(), tried again while Windows says the file is in use: virus scanners and the search indexer open new files for
+    a moment, and a rename or removal in that moment is refused. Elsewhere a refusal is final."""
+    for left in range(tries - 1, -1, -1):
+        try:
+            return fn()
+        except PermissionError:
+            if sys.platform != "win32" or not left:
+                raise
+            sleep(wait)
+
+
 def _rename(src: Path, dst: Path):
     if sys.platform == "win32":
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        if not k32.MoveFileExW(str(src), str(dst), 0x1 | 0x8):     # REPLACE_EXISTING | WRITE_THROUGH
-            raise DurabilityError(f"cannot rename {src.name} (error {ctypes.get_last_error()})")
+
+        def move():
+            if not k32.MoveFileExW(str(src), str(dst), 0x1 | 0x8):     # REPLACE_EXISTING | WRITE_THROUGH
+                err = ctypes.get_last_error()
+                if err in (5, 32, 33):                                 # ACCESS_DENIED, SHARING_VIOLATION, LOCK_VIOLATION
+                    raise PermissionError(err, f"cannot rename {src.name}")
+                raise DurabilityError(f"cannot rename {src.name} (error {err})")
+        try:
+            patient(move)
+        except PermissionError as e:
+            raise DurabilityError(f"cannot rename {src.name}: another program keeps it open (error {e.errno})")
         return
     os.replace(src, dst)
+
+
+def remove(path):
+    """Remove a file and flush its folder entry."""
+    path = Path(path)
+    patient(lambda: path.unlink(missing_ok=True))
+    _flush_dir(path.parent)
 
 
 def publish(path, data: bytes):
@@ -81,7 +110,9 @@ def publish(path, data: bytes):
 def flush_existing(path):
     """Flush a file written elsewhere (a part written in a stream) and its folder entry."""
     path = Path(path)
-    fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    # Windows only flushes through a handle that may write (2026-12-04: every backup on Windows stopped here); no O_TRUNC
+    how = os.O_RDWR if sys.platform == "win32" else os.O_RDONLY
+    fd = patient(lambda: os.open(str(path), how | getattr(os, "O_BINARY", 0)))
     try:
         _flush_file(fd)
     finally:

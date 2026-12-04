@@ -151,6 +151,33 @@ class EinkEventService : AccessibilityService() {
         refreshScrollButtons(); refreshTapZones()
         Log.i("EinkEvents", "orientation ${newConfig.orientation}: overlays laid out for ${resources.displayMetrics.widthPixels} px")
     }
+    private var tappingThrough = false
+    /* A tap on the edge strip belongs to what is under it (a full-screen reader's menu zone reaches the top of the screen;
+       2026-12-04, a KOReader user). The strip lets touches pass for the moment the same tap is made again, as long as the
+       finger held it, so a long press stays one. Only swipes down are the strip's own. */
+    private fun tapThrough(x: Float, y: Float, heldMs: Long) {
+        val v = strip ?: return
+        if (tappingThrough) return
+        val wm = getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
+        val pass = android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        fun touchable(on: Boolean) = try {
+            val lp = v.layoutParams as android.view.WindowManager.LayoutParams
+            lp.flags = if (on) lp.flags and pass.inv() else lp.flags or pass
+            wm.updateViewLayout(v, lp)
+        } catch (e: Exception) { Log.w("EinkEvents", "edge strip tap", e) }
+        tappingThrough = true; touchable(false)
+        val done = { if (tappingThrough) { tappingThrough = false; touchable(true) } }
+        v.postDelayed({
+            val tap = android.accessibilityservice.GestureDescription.StrokeDescription(
+                android.graphics.Path().apply { moveTo(x, y) }, 0, heldMs.coerceIn(40, 1000))
+            val ok = dispatchGesture(android.accessibilityservice.GestureDescription.Builder().addStroke(tap).build(), object : GestureResultCallback() {
+                override fun onCompleted(d: android.accessibilityservice.GestureDescription?) { done() }
+                override fun onCancelled(d: android.accessibilityservice.GestureDescription?) { done() }
+            }, null)
+            if (!ok) done()
+        }, 40)
+        v.postDelayed({ done() }, 1500)   /* never left open if no answer comes */
+    }
     private fun addEdgeStrip() {
         /* An invisible strip over the right half of the status bar. A swipe down on it opens the
            Quick Panel; the left half stays Android's pull-down (notifications). Accessibility
@@ -166,7 +193,8 @@ class EinkEventService : AccessibilityService() {
                 android.graphics.PixelFormat.TRANSLUCENT)
             lp.gravity = android.view.Gravity.TOP or android.view.Gravity.END; lp.x = 0; lp.y = 0
             val v = android.view.View(this)
-            var downY = -1f; var opened = false
+            var downX = 0f; var downY = -1f; var opened = false; var moved = false
+            val slop = android.view.ViewConfiguration.get(this).scaledTouchSlop
             v.setOnTouchListener { _, e ->
                 // SystemUI's shade gesture pilfers the pointer ~50 px in (we get ACTION_CANCEL), so
                 // decide early: a short downward move, or a cancel after any downward move, opens
@@ -178,10 +206,16 @@ class EinkEventService : AccessibilityService() {
                     }
                 }
                 when (e.actionMasked) {
-                    android.view.MotionEvent.ACTION_DOWN -> { downY = e.rawY; opened = false }
-                    android.view.MotionEvent.ACTION_MOVE -> if (downY >= 0 && e.rawY - downY > 12 * dm.density) open()
+                    android.view.MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; opened = false; moved = false }
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        if (kotlin.math.hypot(e.rawX - downX, e.rawY - downY) > slop) moved = true
+                        if (downY >= 0 && e.rawY - downY > 12 * dm.density) open()
+                    }
                     android.view.MotionEvent.ACTION_CANCEL -> { if (downY >= 0 && e.rawY - downY > 6 * dm.density) open(); downY = -1f }
-                    android.view.MotionEvent.ACTION_UP -> downY = -1f
+                    android.view.MotionEvent.ACTION_UP -> {
+                        if (downY >= 0 && !opened && !moved) tapThrough(downX, downY, e.eventTime - e.downTime)
+                        downY = -1f
+                    }
                 }
                 true
             }

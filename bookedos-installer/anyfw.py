@@ -14,11 +14,13 @@ import gzip
 import hashlib
 import json
 import time
+import traceback
 from pathlib import Path
 
 import admit
 import assemble
 import capture as capmod
+import diag
 import devprofile
 import gptcheck
 import install
@@ -100,7 +102,7 @@ def first_start(ui, probe, nonce: bytes, build: str, suffix: str, wait=BOOT_WAIT
     if not up:
         ui.warn("BookedOS did not show up over USB (USB may simply be off on it)")
     ui.say("\n  The first setup screen on the device shows a check code within about a minute (\"Let's set you up\").")
-    ui.say("  Already past it? Finish the setup, then pull down the notifications: the code is there too.")
+    ui.say("  Already past it? Go back to that screen, or press Enter to skip this check.")
     for _ in range(3):
         try:
             typed = ui.ask("Type the 6-digit check code (or press Enter if the tablet shows none)", "")
@@ -122,6 +124,37 @@ def first_start(ui, probe, nonce: bytes, build: str, suffix: str, wait=BOOT_WAIT
     return "not observed"
 
 
+EXPECTED = (Stop, sessmod.SessionLost, sessmod.SessionError, txlog.DurabilityError, takecapture.CaptureError,
+            assemble.AssembleError, install.InstallError, gptcheck.GptError)
+
+
+def explain(ui, e: Exception):
+    """One line for the person; anything unforeseen also leaves its details in the session's log."""
+    if isinstance(e, EXPECTED):
+        ui.bad(str(e))
+    elif isinstance(e, OSError):
+        import errno
+        full = e.errno == errno.ENOSPC or getattr(e, "winerror", None) == 112
+        ui.bad("this computer's drive is full" if full else f"this computer could not read or write a file ({e})")
+    else:
+        ui.bad(f"unexpected error ({type(e).__name__}: {e}); please send this session's log")
+    if not isinstance(e, EXPECTED):
+        ui.log("".join(traceback.format_exception(type(e), e, e.__traceback__)))
+
+
+def park(s) -> bool:
+    """A partly written tablet goes back into EDL mode, where Restore finds it: it must not start, and a loader that is
+    already running is never taken over. True when the loader said it would; after a lost command it is asked once."""
+    if s is None:
+        return False
+    if s.lost:
+        getattr(s, "last_reset_to_edl", lambda: False)()
+        return False
+    back = s.reset(to_edl=True)
+    s.close()
+    return back
+
+
 class Install:
     """Menu "Install BookedOS" on a tablet the profile qualifies."""
 
@@ -134,7 +167,8 @@ class Install:
         self.confirmed = confirmed
         self.maintainer_keys = maintainer_keys or {}
         self.s = None
-        self.wrote = False
+        self.wrote = False         # partly written: it must not start
+        self.done = False          # BookedOS is complete on it
 
     # ------------------------------------------------------------------ the session
     def _count(self):
@@ -169,27 +203,20 @@ class Install:
         ui = self.ui
         try:
             return self._run()
-        except (Stop, sessmod.SessionLost, sessmod.SessionError, txlog.DurabilityError, takecapture.CaptureError,
-                assemble.AssembleError, install.InstallError, gptcheck.GptError) as e:
-            ui.bad(str(e))
-            if self.wrote:
-                ui.bad("The tablet was NOT restarted. Leave it connected as it is: Restore the backup this installer made "
-                       "(menu: Restore a backup), or run Install again.")
-                self._end(restart=False)
-            else:
-                ui.info("nothing was written to the tablet")
-                self._end(restart=True)
-            return ""
         except KeyboardInterrupt:
             ui.say("")
-            if self.wrote:
-                ui.bad("stopped in the middle of writing. The tablet was NOT restarted: Restore the backup this installer "
-                       "made, or run Install again")
-                self._end(restart=False)
-            else:
-                ui.info("stopped; nothing was written to the tablet")
-                self._end(restart=True)
-            return ""
+            ui.bad("stopped in the middle of writing" if self.wrote else "stopped")
+        except Exception as e:  # noqa: BLE001 whatever went wrong, the tablet is never left in a running loader
+            explain(ui, e)
+        if self.wrote:
+            park(self.s)
+            self.s = None
+            ui.bad("The tablet is partly written and cannot start like this. Choose Restore a backup (menu) and pick the")
+            ui.bad("backup this installer just made: it puts everything back. If it cannot connect, it shows what to do.")
+        else:
+            ui.info("BookedOS is written and complete" if self.done else "nothing was written to the tablet")
+            self._end(restart=True)
+        return ""
 
     def _run(self) -> str:
         ui = self.ui
@@ -203,7 +230,7 @@ class Install:
         if not self.edl.wait():
             raise Stop("no EDL connection")
         self.s = self._open()
-        ui.ok(f"connected (unit {self.s.unit})")
+        ui.ok(f"connected (unit {diag.scrub(self.s.unit)})")
         prof = _profile(self.image_dir, self.keys, self.maintainer_keys, self.s.unit)
         if prof.get("_maintainer"):
             ui.warn("using a maintainer profile bound to this tablet (qualification run)")
@@ -214,6 +241,7 @@ class Install:
         dv = gpt["by_name"].get("devinfo")
         blob = self.s.read(dv["offset"], 4096) if dv else b""
         unlocked = devinfo_unlocked(blob)
+        ui.log(f"lock state: devinfo starts with {blob[:20].hex()}")
         if unlocked is None:       # not the same thing as locked: the log must say which (2026-12-03, a user's report)
             raise Stop("this tablet's bootloader lock state could not be read (devinfo starts with "
                        f"{blob[:16].hex() or 'nothing'}); nothing was changed")
@@ -238,7 +266,11 @@ class Install:
             raise Stop(f"this tablet's firmware is not one this installer knows (details saved to {report.name}; "
                        "sending that file to BookedOS helps add it)")
         ident = a.matched
-        ui.ok(f"firmware known: {ident.get('name', a.facts.get('release_tag', ''))}, slot {a.suffix[1:].upper()}")
+        name, slot_word = ident.get("name", a.facts.get("release_tag", "")), f"slot {a.suffix[1:].upper()}"
+        ui.ok(f"firmware known: {name}" + ("" if name.endswith(slot_word) else f", {slot_word}"))
+        if a.facts.get("over_bookedos"):
+            ui.say("\n  This tablet already runs BookedOS. The backup made now is of BookedOS as it is today: keep your earlier")
+            ui.say("  backup too, it is the way back to Boox's own system.")
         if not self.confirmed and not ui.confirm_word("INSTALL", "back up the tablet, then install BookedOS"):
             raise Stop("not confirmed")
 
@@ -289,19 +321,22 @@ class Install:
         txlog.publish(dest / "install-plan.json", json.dumps({"payload": payload_id, "build": man["build"], "suffix": suffix,
                                                                "expected": expected, "nonce": nonce.hex()}, indent=1).encode())
         w = install.Writer(self.s, gpt, plan, log, suffix)
+        txlog.publish(dest / Recover.UNFINISHED, Recover.NOTE)      # until the install is verified: Restore is the way back
         self.wrote = True
         ui.info("writing BookedOS (every write is read back) ...")
         w.write_super(progress=lambda n: ui.progress(f"written: {n}"))
         ui.progress_end()
         w.write_partition(f"vbmeta{suffix}", small["vbmeta"])
         w.write_partition("metadata", small["metadata"])
-        ui.info("wiping the personal data and reading the wipe back ...")
-        w.erase_verified("userdata", progress=lambda done, total: ui.progress(f"wipe checked: {done >> 30} of {total >> 30} GB"))
+        ui.info("wiping the personal data and checking the wipe ...")
+        w.erase_verified("userdata", progress=ui.progress)
         ui.progress_end()
         w.write_partition("misc", misc_new)
         ui.info("final check through the tablet's own new table ...")
         w.verify(expected, protected)
         log.close()
+        self.wrote, self.done = False, True                # complete: from here on it may start
+        txlog.remove(dest / Recover.UNFINISHED)
         ui.ok("BookedOS written and checked")
         self._end(restart=True)
         return first_start(ui, self.env.usb_probe, nonce, man["build"], suffix)
@@ -330,7 +365,7 @@ class BackupJob:
             return None
         try:
             inst.s = inst._open()
-            ui.ok(f"connected (unit {inst.s.unit})")
+            ui.ok(f"connected (unit {diag.scrub(inst.s.unit)})")
             disk = inst.s.disk
             if not disk:
                 raise Stop("the tablet did not report its storage size")
@@ -345,15 +380,14 @@ class BackupJob:
             ui.ok(f"backup complete and checked: {dest} ({int((time.time() - t0) / 60)} min)")
             inst._end(restart=True)
             return dest
-        except (Stop, sessmod.SessionLost, sessmod.SessionError, txlog.DurabilityError, takecapture.CaptureError,
-                gptcheck.GptError) as e:
-            ui.bad(str(e))
-            ui.info("nothing was written to the tablet")
-            inst._end(restart=True)
-            return None
         except KeyboardInterrupt:
             ui.say("")
             ui.info("stopped; nothing was written to the tablet (the unfinished backup folder is marked as such)")
+            inst._end(restart=True)
+            return None
+        except Exception as e:  # noqa: BLE001 whatever went wrong, the tablet is not left in the loader
+            explain(ui, e)
+            ui.info("nothing was written to the tablet")
             inst._end(restart=True)
             return None
 
@@ -365,7 +399,8 @@ class Recover:
     Boox update or changed slots since its backup stopped at the end, not restarted (2026-12-03)."""
 
     FIRST = ("super", "metadata", "userdata", "misc")
-    UNFINISHED = "restore-unfinished.txt"       # in the backup's folder from the first write until everything is back
+    UNFINISHED = "restore-unfinished.txt"       # in the backup's folder while the tablet is partly written (by Install or Restore)
+    NOTE = b"The tablet is partly written. Choose Restore a backup and pick this one to put everything back.\n"
 
     def __init__(self, env, ui, edl, folder: Path, site: Path, loader_sha: str, vid: int, pid: int, session_factory=None):
         self.env, self.ui, self.edl, self.folder = env, ui, edl, Path(folder)
@@ -393,7 +428,7 @@ class Recover:
             if s.read(off + pos, k) != data:
                 log.add(op=f"{name}@{pos}", phase="intent", length=k, sha256=hashlib.sha256(data).hexdigest())
                 if not (self.folder / self.UNFINISHED).exists():
-                    txlog.publish(self.folder / self.UNFINISHED, b"A restore of this backup has not finished. Run Restore again.\n")
+                    txlog.publish(self.folder / self.UNFINISHED, self.NOTE)
                 self.wrote = True
                 s.program(off + pos, data)
                 if s.read(off + pos, k) != data:
@@ -459,6 +494,8 @@ class Recover:
                     ui.ok(f"{name}: put back")
             log.close()
             ui.ok("the tablet equals the backup" + (f" ({others} other parts put back)" if others else ""))
+            self.at = "misc"
+            self.no_pending_command(s, live)
         except KeyboardInterrupt:
             ui.say("")
             ui.bad("stopped")
@@ -471,12 +508,27 @@ class Recover:
                 ui.info("every time, that spot of the tablet's storage may be worn out: ask for help and send this log.")
             self.leave(s)
             return False
-        (self.folder / self.UNFINISHED).unlink(missing_ok=True)
+        txlog.remove(self.folder / self.UNFINISHED)
         if s.reset():
             ui.ok("restarting the tablet")
         else:
             ui.info("if the tablet does not restart by itself, hold its POWER button about 20 seconds")
         return True
+
+    def no_pending_command(self, s, live: dict):
+        """A command for the recovery system that was waiting when the backup was made (a factory reset, say) would run at
+        the restart and wipe what was just restored: it is cleared, the rest of misc stays as backed up."""
+        import bookedos
+        if "misc" not in live:
+            return
+        off = live["misc"][0]
+        was = s.read(off, 4096)
+        now = bookedos.clear_bcb(was)
+        if now != was:
+            s.program(off, now)
+            if s.read(off, 4096) != now:
+                raise Stop("misc did not read back as written")
+            self.ui.info("a recovery command was waiting in the backup (such as a factory reset); it was not run")
 
     def layout(self, s, m: dict) -> dict:
         """Where every partition is. A table that cannot be read (a restore stopped while writing it) is replaced by the
@@ -506,8 +558,7 @@ class Recover:
                 s.close()
                 self.ui.info("nothing was written. If the tablet does not restart by itself, hold its POWER button about 20 seconds")
             return
-        back = not s.lost and s.reset(to_edl=True)
-        s.close()
+        back = park(s)
         self.ui.bad("the tablet is partly restored: run Restore again, it writes only what still differs")
         if not back:
             self.by_cable()
@@ -537,6 +588,14 @@ def storage_ready(backups_root: Path):
     while not probe.exists() and probe != probe.parent:
         probe = probe.parent
     txlog.require_qualified(probe, "the backup folder")
+    test = probe / "bookedos-write-test.tmp"       # the same saving the backup does, before an hour goes into it
+    try:
+        txlog.publish(test, b"test")
+        txlog.flush_existing(test)
+        txlog.remove(test)
+    except OSError as e:
+        raise Stop(f"this computer cannot save files reliably in {probe} ({e}). Move this installer folder to another place "
+                   "on the computer's own drive, then start again")
     free = free_space(root)
     need = GO7_DISK + (1 << 30)
     if free is not None and free < need:

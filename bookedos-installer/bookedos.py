@@ -47,17 +47,19 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import zlib
 from pathlib import Path
 
 # The starters run Python isolated (-I), which leaves this folder off the import path: put it there, so the installer's
 # own wholedisk.py is found (2026-11-18: the whole-device Restore stopped with "No module named 'wholedisk'").
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import diag  # noqa: E402
 if __name__ == "__main__":
     # wholedisk.py imports this module as "bookedos": one module, so its errors are this file's errors
     sys.modules.setdefault("bookedos", sys.modules[__name__])
 
-VERSION = "3.8"
+VERSION = "3.9"
 HERE = Path(__file__).resolve().parent
 # The kit a person downloads shows only the starters, README.md, backups and logs at its top; this file, the tests and
 # the payload sit in its installer-files folder. What the person keeps (backups, logs, the fetched loader, resume
@@ -250,6 +252,7 @@ class Ui:
         self.log_path = log_path
         self.eof = False            # the input is closed: every question is answered "no" and the menu ends
         self._log = None
+        self._progress_at = 0.0
         if log_path:
             try:
                 log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -263,8 +266,11 @@ class Ui:
             self._log = None
 
     def log(self, s: str):
+        """One entry: its time, no colours, no serial numbers and not the computer's user name (diag.scrub)."""
         if self._log:
-            self._log.write(s if s.endswith("\n") else s + "\n")
+            s = re.sub(r"\033\[[0-9;]*m", "", diag.scrub(s)).rstrip("\n")
+            blank = len(s) - len(s.lstrip("\n"))
+            self._log.write("\n" * blank + (time.strftime("%H:%M:%S ") + s[blank:] if s.strip() else "") + "\n")
             self._log.flush()
 
     def _c(self, code, s):
@@ -312,6 +318,9 @@ class Ui:
         return None
 
     def progress(self, s: str):
+        if time.monotonic() - self._progress_at > 120:      # where a long step was, every two minutes
+            self._progress_at = time.monotonic()
+            self.log("      " + s)
         if hasattr(self.out, "isatty") and self.out.isatty():
             print("\r      " + s[:78].ljust(78), end="", file=self.out, flush=True)
 
@@ -556,7 +565,7 @@ def devinfo_unlocked(blob: bytes):
     Returns True/False, or None when the block is not what we expect."""
     if len(blob) < 16 or blob[:13] != b"ANDROID-BOOT!":
         return None
-    return blob[13] == 1
+    return {0: False, 1: True}.get(blob[13])          # any other value is not a lock state this installer knows
 
 
 def vbmeta_flags(blob: bytes):
@@ -864,11 +873,13 @@ def run_usb_tool(args) -> int:
                 ds[0].reset()
             print(json.dumps({"reset": len(ds) == 1}))
             return 0
+        import diag
         found = {"edl": False, "dump": False, "adb": [], "edl_count": 0}
         for d in usb.core.find(find_all=True, backend=backend):
             if d.idVendor == USB_VID and d.idProduct == PID_EDL:
                 found["edl"] = True
                 found["edl_count"] += 1
+                found["edl_usb"] = diag.usb(d)
                 # seen is not reachable: Windows lists the device before a driver lets anything talk to it,
                 # and Linux before the user may open it. Opening it (no transfer) tells.
                 try:
@@ -890,6 +901,7 @@ def run_usb_tool(args) -> int:
                         for intf in cfg:
                             if (intf.bInterfaceClass, intf.bInterfaceSubClass, intf.bInterfaceProtocol) == (0xFF, 0x42, 0x01):
                                 found["adb"].append(f"{d.idVendor:04x}:{d.idProduct:04x}")
+                                found["adb_usb"] = diag.usb(d)
                 except Exception:
                     pass
         print(json.dumps(found))
@@ -1347,6 +1359,8 @@ class Edl:
         booked = self._adb("-s", serial, "shell", "getprop", "ro.booxos.build").strip()
         if brand != "onyx" and not booked:
             return "other"
+        for line in diag.device(lambda text: self._adb("-s", serial, "shell", text)):
+            self.ui.log(line)
         self.ui.ok("device connected with USB debugging: switching it to EDL mode")
         self._adb("-s", serial, "reboot", "edl")
         return "sent"
@@ -1414,6 +1428,8 @@ class Edl:
                     time.sleep(2)
                     continue
                 ui.ok(f"EDL connection detected ({int(time.time() - t0)} s)")
+                ui.log("USB connection: " + diag.usb_words(seen.get("edl_usb") or {})
+                       + (f", Windows driver {self.windows_edl_driver()}" if self.env.os == "win32" else ""))
                 return True
             if seen.get("dump"):
                 if last != "dump":
@@ -3266,7 +3282,9 @@ def main(argv=None) -> int:
     log_path = LOGS / f"session-{time.strftime('%Y%m%d-%H%M%S')}.log"
     ui = Ui(colour=False if args.no_colour else None, log_path=log_path)
     banner(ui)
-    ui.log(f"BookedOS installer {VERSION}, Python {platform.python_version()} on {platform.platform()}, folder {ROOT}")
+    ui.log(f"BookedOS installer {VERSION}, folder {ROOT}, {time.strftime('%Y-%m-%d %H:%M %z')}")
+    for line in diag.computer(ROOT):
+        ui.log(line)
     lock = SingleInstance()
     env = Env(ui, dry_run=args.dry_run)
     if not env.check():
@@ -3285,6 +3303,9 @@ def main(argv=None) -> int:
                 ui.info(f"dry run: backups go to {root}, the image is a pretend one")
                 return menu(ui, env, edl, root, image, heal_runner=fake_adb())
         return menu(ui, env, Edl(env, ui), BACKUPS, IMAGE_DIR)
+    except Exception:
+        ui.log(traceback.format_exc())       # the window may close before anyone reads it there
+        raise
     finally:
         lock.release()
         ui.say(f"\n  This session's log: {log_path}")
@@ -3336,10 +3357,12 @@ def menu(ui, env, edl, backups_root, image_dir, heal_runner=None) -> int:
                 tool = f"BookedOS installer {VERSION}"
                 if i == 0:
                     pub, maint = profile_keys()
-                    anyfw.Install(env, ui, edl, image_dir, backups_root, pub, SITE, LOADER_SHA, USB_VID, PID_EDL, tool,
-                                  maintainer_keys=maint).run()
+                    with KeepAwake():
+                        anyfw.Install(env, ui, edl, image_dir, backups_root, pub, SITE, LOADER_SHA, USB_VID, PID_EDL, tool,
+                                      maintainer_keys=maint).run()
                 else:
-                    anyfw.BackupJob(env, ui, edl, backups_root, SITE, LOADER_SHA, USB_VID, PID_EDL, tool).run()
+                    with KeepAwake():
+                        anyfw.BackupJob(env, ui, edl, backups_root, SITE, LOADER_SHA, USB_VID, PID_EDL, tool).run()
             elif i == 0:
                 Upgrade(env, ui, edl, image_dir, backups_root, one_go=True).run()
             elif i == 1:

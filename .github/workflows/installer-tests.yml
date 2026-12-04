@@ -1,0 +1,27 @@
+# The installer's tests on the systems it runs on. Backups and their records are written to real disks here, which is where
+# Windows differs from macOS and Linux.
+name: Installer tests
+on:
+  push:
+    paths: ["bookedos-installer/**", ".github/workflows/installer-tests.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  files:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: bookedos-installer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Saving backups, restoring, and the log
+        run: python -m unittest -v tests.test_txlog tests.test_takecapture tests.test_anyfw tests.test_user_reports tests.test_diag tests.test_chip_sizes

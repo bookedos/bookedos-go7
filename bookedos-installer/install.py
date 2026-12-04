@@ -123,17 +123,17 @@ class Writer:
         e = self.by[name]
         self.op += 1
         self.log.add(op=self.op, phase="intent", what=f"erase {name}", offset=e["offset"], length=e["size"])
-        self.s.erase(e["offset"], e["size"])
-        fill = None
+        self.s.erase(e["offset"], e["size"], lambda done, total: progress(f"wiped: {done >> 30} of {total >> 30} GB"))
+        # erased storage reads as all zeros or all ones; a piece the loader would not erase was written with zeros
+        # the loader answered for every piece: the first 2 GB and the last, where the file system keeps its tables, are
+        # read in full and the rest in samples (64 MB of every GB), so this takes minutes rather than half an hour
         for pos in range(0, e["size"], STEP):
+            if 2 << 30 <= pos < e["size"] - (1 << 30) and pos % (1 << 30) >= 64 << 20:
+                continue
             data = self.s.read(e["offset"] + pos, min(STEP, e["size"] - pos))
-            if fill is None:
-                fill = data[0]
-                if fill not in (0x00, 0xFF):
-                    raise InstallError(f"{name} did not read back erased")
-            if data.count(fill) != len(data):
+            if data[0] not in (0x00, 0xFF) or data.count(data[0]) != len(data):
                 raise InstallError(f"{name} did not read back erased")
-            progress(pos + len(data), e["size"])
+            progress(f"wipe checked: {(pos + len(data)) >> 30} of {e['size'] >> 30} GB")
         self.log.add(op=self.op, phase="verified")
 
     # ---- the final verification, through the device's own new map

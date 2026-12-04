@@ -119,8 +119,9 @@ class InstallPath(unittest.TestCase):
         self.assertNotIn('prof["layout"]["disk_bytes"]', src)
 
     def test_a_table_error_is_a_message_not_a_traceback(self):
-        self.assertIn("gptcheck.GptError", inspect.getsource(anyfw.Install.run))
-        self.assertIn("gptcheck.GptError", inspect.getsource(anyfw.BackupJob.run))
+        self.assertIn(anyfw.gptcheck.GptError, anyfw.EXPECTED)
+        for fn in (anyfw.Install.run, anyfw.BackupJob.run):
+            self.assertIn("explain(ui, e)", inspect.getsource(fn))
 
     def test_storage_is_checked_before_the_tablet_is_asked_for(self):
         for fn in (anyfw.Install._run, anyfw.BackupJob.run):
