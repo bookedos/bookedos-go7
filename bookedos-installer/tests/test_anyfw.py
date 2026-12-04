@@ -315,7 +315,7 @@ class HeldInterrupt(unittest.TestCase):
                 resets = 0
 
                 def cmd_program_buffer(self, *a, **k):
-                    os.kill(os.getpid(), signal.SIGINT)
+                    signal.raise_signal(signal.SIGINT)
                     return False
 
                 def cmd_reset(self, mode):
@@ -323,7 +323,7 @@ class HeldInterrupt(unittest.TestCase):
             s.fh = Loader()
 
             def failed_read(start, n):
-                os.kill(os.getpid(), signal.SIGINT)
+                signal.raise_signal(signal.SIGINT)
             s._read_raw = failed_read
             with self.assertRaises(S.SessionLost):
                 call(s)
