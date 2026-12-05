@@ -24,4 +24,15 @@ jobs:
         with:
           python-version: "3.12"
       - name: Saving backups, restoring, and the log
-        run: python -m unittest -v tests.test_txlog tests.test_takecapture tests.test_anyfw tests.test_user_reports tests.test_diag tests.test_chip_sizes
+        run: python -m unittest -v tests.test_txlog tests.test_takecapture tests.test_anyfw tests.test_user_reports tests.test_diag tests.test_chip_sizes tests.test_sendlog
+      - name: The log inbox answers (it refuses this one, so nothing is saved)
+        shell: python
+        run: |
+          import sys
+          sys.path.insert(0, ".")
+          import sendlog
+          try:
+              sys.exit("taken: " + sendlog.post(b"{}", "test"))
+          except sendlog.NotSent as e:
+              print(e)
+              sys.exit(str(e) != "This is not an installer log.")

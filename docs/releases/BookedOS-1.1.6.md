@@ -7,7 +7,7 @@ sha256 `0fa3c0475bb6c9062278f3c9dd40678eac4421c546e0ff40a5d42a82cb4063d4` (ota.b
 
 ## Which devices
 
-The installer installs over **Boox firmware 4.3.1**, from either system slot, and over BookedOS. Devices on **Boox
+The installer installs over **Boox firmware 4.3.1**, from either system slot. Devices on **Boox
 firmware 4.2** need the 1.0.1 kit (installer 3.3), which is not available for download right now.
 
 ## New

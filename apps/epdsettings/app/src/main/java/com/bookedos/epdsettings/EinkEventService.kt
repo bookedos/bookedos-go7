@@ -152,6 +152,7 @@ class EinkEventService : AccessibilityService() {
         Log.i("EinkEvents", "orientation ${newConfig.orientation}: overlays laid out for ${resources.displayMetrics.widthPixels} px")
     }
     private var tappingThrough = false
+    private var tapCameBack = false   /* the repeated tap landed on the strip again */
     /* A tap on the edge strip belongs to what is under it (a full-screen reader's menu zone reaches the top of the screen;
        2026-12-04, a KOReader user). The strip lets touches pass for the moment the same tap is made again, as long as the
        finger held it, so a long press stays one. Only swipes down are the strip's own. */
@@ -167,15 +168,19 @@ class EinkEventService : AccessibilityService() {
         } catch (e: Exception) { Log.w("EinkEvents", "edge strip tap", e) }
         tappingThrough = true; touchable(false)
         val done = { if (tappingThrough) { tappingThrough = false; touchable(true) } }
-        v.postDelayed({
+        /* The input side learns of the flag a frame or more after updateViewLayout returns: a tap made too early lands on
+           the strip again (the first version's 40 ms always did), so it is made again a little later. */
+        fun attempt(left: Int) {
+            tapCameBack = false
             val tap = android.accessibilityservice.GestureDescription.StrokeDescription(
                 android.graphics.Path().apply { moveTo(x, y) }, 0, heldMs.coerceIn(40, 1000))
             val ok = dispatchGesture(android.accessibilityservice.GestureDescription.Builder().addStroke(tap).build(), object : GestureResultCallback() {
-                override fun onCompleted(d: android.accessibilityservice.GestureDescription?) { done() }
+                override fun onCompleted(d: android.accessibilityservice.GestureDescription?) { if (tapCameBack && left > 0 && tappingThrough) v.postDelayed({ attempt(left - 1) }, 60) else done() }
                 override fun onCancelled(d: android.accessibilityservice.GestureDescription?) { done() }
             }, null)
             if (!ok) done()
-        }, 40)
+        }
+        v.postDelayed({ attempt(5) }, 60)
         v.postDelayed({ done() }, 1500)   /* never left open if no answer comes */
     }
     private fun addEdgeStrip() {
@@ -196,6 +201,7 @@ class EinkEventService : AccessibilityService() {
             var downX = 0f; var downY = -1f; var opened = false; var moved = false
             val slop = android.view.ViewConfiguration.get(this).scaledTouchSlop
             v.setOnTouchListener { _, e ->
+                if (tappingThrough) { tapCameBack = true; downY = -1f; return@setOnTouchListener true }
                 // SystemUI's shade gesture pilfers the pointer ~50 px in (we get ACTION_CANCEL), so
                 // decide early: a short downward move, or a cancel after any downward move, opens
                 val open = {

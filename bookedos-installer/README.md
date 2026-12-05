@@ -125,8 +125,11 @@ only onto the device it was taken from: the personal data is encrypted by the de
 
 ## When something goes wrong
 
-- Every session writes a log to `logs/` (the installer names it when it ends). Logs name your
-  device's serial numbers: check before you share one.
+- Every session writes a log to `logs/` (the installer names it when it ends), without serial numbers
+  or your user name.
+- After a problem the installer asks whether to send that log to BookedOS, so it can be fixed. It can show
+  you the log first, and sends nothing unless you type y. You get a report number to mention on GitHub.
+  Sent logs are deleted after 90 days.
 - A job that stops before it finishes never restarts the device; run the same job again.
 - Only one device may be in EDL mode on the computer at a time. Every command checks that it
   still reaches the device the job started with; another one gets nothing.

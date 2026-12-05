@@ -38,6 +38,10 @@ class Stop(Exception):
     """A refusal or failure; the message says what happened and what was (not) written."""
 
 
+class Declined(Stop):
+    """The person chose not to go on."""
+
+
 def payload(image_dir: Path) -> dict:
     """The any-firmware payload: system, the two placeholders, vbmeta (verification off) and a fresh metadata, each
     gzipped with its SHA-256; manifest layout "any"."""
@@ -130,7 +134,9 @@ EXPECTED = (Stop, sessmod.SessionLost, sessmod.SessionError, txlog.DurabilityErr
 
 def explain(ui, e: Exception):
     """One line for the person; anything unforeseen also leaves its details in the session's log."""
-    if isinstance(e, EXPECTED):
+    if isinstance(e, Declined):
+        ui.info(str(e))
+    elif isinstance(e, EXPECTED):
         ui.bad(str(e))
     elif isinstance(e, OSError):
         import errno
@@ -191,7 +197,7 @@ class Install:
         if self.s is None:
             return
         if restart and not self.s.lost:
-            self.ui.info("restarting the tablet" + ("" if self.wrote else " (nothing was written)"))
+            self.ui.info("restarting the tablet" + ("" if self.wrote or self.done else " (nothing was written)"))
             self.s.reset()
         else:
             self.s.close()
@@ -205,7 +211,10 @@ class Install:
             return self._run()
         except KeyboardInterrupt:
             ui.say("")
-            ui.bad("stopped in the middle of writing" if self.wrote else "stopped")
+            if self.wrote:
+                ui.bad("stopped in the middle of writing")
+            else:
+                ui.info("stopped")
         except Exception as e:  # noqa: BLE001 whatever went wrong, the tablet is never left in a running loader
             explain(ui, e)
         if self.wrote:
@@ -272,7 +281,7 @@ class Install:
             ui.say("\n  This tablet already runs BookedOS. The backup made now is of BookedOS as it is today: keep your earlier")
             ui.say("  backup too, it is the way back to Boox's own system.")
         if not self.confirmed and not ui.confirm_word("INSTALL", "back up the tablet, then install BookedOS"):
-            raise Stop("not confirmed")
+            raise Declined("not confirmed")
 
         # the fresh capture: the way back, and the source of the tablet's own vendor and odm
         dest = self.backups_root / time.strftime("%Y-%m-%d_%H%M%S-go7-whole")

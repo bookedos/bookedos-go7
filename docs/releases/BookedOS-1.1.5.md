@@ -8,8 +8,7 @@ download; replaced by 1.1.6).
 
 ## Which devices
 
-The installer installs over **Boox firmware 4.3.1** and over BookedOS. Devices on **Boox firmware 4.2** use the 1.0.1
-kit (installer 3.3).
+The installer installs over **Boox firmware 4.3.1**. Devices on **Boox firmware 4.2** use the 1.0.1 kit (installer 3.3).
 
 ## Fixed
 

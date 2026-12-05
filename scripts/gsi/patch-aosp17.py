@@ -353,7 +353,8 @@ CP4A_INPUTS = f"{BASE}/downloads/gsi/cp4a-inputs-20261114"
 # 2026-12-03c: EpdSettings ea59c9158d22 (0.1.15): the installer's check code on setup's first screen (asks updater 1.4.3).
 # 2026-12-04: epdbridge f5ebc87d92da: button page turns always reach the glass, Manual refresh only is respected. Was 250a634a41c9.
 # 2026-12-04: EpdSettings b1492a5ca975 (0.1.16): a tap on the top edge strip goes to the app under it. Was ea59c9158d22.
-CP4A_INPUT_PINS = {"epdbridge": "f5ebc87d92da", "EpdSettings.apk": "b1492a5ca975", "BookedKeyboard.apk": "66033a20157d",
+# 2026-12-04b: EpdSettings 6d5df7c550c8 (0.1.17): the top-edge tap is repeated until it reaches the app. Was b1492a5ca975.
+CP4A_INPUT_PINS = {"epdbridge": "f5ebc87d92da", "EpdSettings.apk": "6d5df7c550c8", "BookedKeyboard.apk": "66033a20157d",
                    "BookedReader.apk": "9004003255e5",   # 2026-11-18: Status Line Options rebuilt (was 4300cc186578).   # 2026-11-17b: the contents show a bookmark on the chapter holding it, Libby and local books (was d5370cc315f7). 2026-11-17: Libby contents list the chapters inside a file (The Curious Incident), chapter numbers told from numbered lists by their markup (was 2a1a57f86316). 2026-11-16: Libby covers fetched after linking, Jump to bookmark from the first look (was bd3e202a75fc). 2026-11-14: Libby footnotes, menu X, Text sheet X, menu paint then clean, shelf return + open end on the dark table, covers deep-cleaned row by row
                    "BookedNotes.apk": "459d75fd1129",   # 2026-11-14: dark notes, finished-stroke picture, undo/erase pictures; lasso pen-down fast update, dotted lasso icon
                    "BookedClock.apk": "d030a415f399",   # 2026-11-14: the themed (dock) icon without its box, as are E-Ink Settings, reader and notes

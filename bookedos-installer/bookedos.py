@@ -250,6 +250,7 @@ class Ui:
         if self.colour and sys.platform == "win32":
             os.system("")   # turns on ANSI colours in the Windows console
         self.log_path = log_path
+        self.trouble = []           # what went wrong in the job at hand (sendlog.offer)
         self.eof = False            # the input is closed: every question is answered "no" and the menu ends
         self._log = None
         self._progress_at = 0.0
@@ -285,7 +286,10 @@ class Ui:
 
     def say(self, s=""):    self._print(s, s)
     def ok(self, s):        self._print(self._c("32", "  [ok]  ") + s, "  [ok]  " + s)
-    def bad(self, s):       self._print(self._c("31", "  [!!]  ") + s, "  [!!]  " + s)
+    def bad(self, s):
+        self.trouble.append(s)
+        self._print(self._c("31", "  [!!]  ") + s, "  [!!]  " + s)
+
     def warn(self, s):      self._print(self._c("33", "  [..]  ") + s, "  [..]  " + s)
     def info(self, s):      self._print("  ..    " + s, "  ..    " + s)
     def head(self, s):      self._print("\n" + self._c("1", s) + "\n" + "-" * len(s), "\n" + s + "\n" + "-" * len(s))
@@ -3287,7 +3291,9 @@ def main(argv=None) -> int:
         ui.log(line)
     lock = SingleInstance()
     env = Env(ui, dry_run=args.dry_run)
+    began = time.time()
     if not env.check():
+        offer_log(ui, env, "starting the installer", IMAGE_DIR, began)
         return 1
     if not lock.acquire():
         ui.bad("another BookedOS installer window is already running; use that one (or close it first)")
@@ -3305,6 +3311,8 @@ def main(argv=None) -> int:
         return menu(ui, env, Edl(env, ui), BACKUPS, IMAGE_DIR)
     except Exception:
         ui.log(traceback.format_exc())       # the window may close before anyone reads it there
+        ui.trouble.append(traceback.format_exc().strip().splitlines()[-1])
+        offer_log(ui, env, "the menu", IMAGE_DIR, began)
         raise
     finally:
         lock.release()
@@ -3321,6 +3329,18 @@ def profile_keys(path_maintainer: Path = None):
     except (OSError, ValueError):
         pass
     return pub, maint
+
+
+def offer_log(ui, env, job: str, image_dir: Path, since: float):
+    """Ask whether to send the log, after a job that went wrong. Never in a dry run."""
+    if env.dry_run or not ui.trouble:
+        return
+    import sendlog
+    try:
+        image = json.loads((image_dir / "manifest.json").read_text()).get("display", "")
+    except (OSError, ValueError, AttributeError):
+        image = ""
+    sendlog.offer(ui, job, image, VERSION, since)
 
 
 def menu(ui, env, edl, backups_root, image_dir, heal_runner=None) -> int:
@@ -3349,6 +3369,8 @@ def menu(ui, env, edl, backups_root, image_dir, heal_runner=None) -> int:
         if ui.eof:
             ui.say("  Bye.")
             return 0
+        ui.trouble.clear()
+        began, result = time.time(), None
         try:
             if i is None:
                 continue
@@ -3358,21 +3380,21 @@ def menu(ui, env, edl, backups_root, image_dir, heal_runner=None) -> int:
                 if i == 0:
                     pub, maint = profile_keys()
                     with KeepAwake():
-                        anyfw.Install(env, ui, edl, image_dir, backups_root, pub, SITE, LOADER_SHA, USB_VID, PID_EDL, tool,
+                        result = anyfw.Install(env, ui, edl, image_dir, backups_root, pub, SITE, LOADER_SHA, USB_VID, PID_EDL, tool,
                                       maintainer_keys=maint).run()
                 else:
                     with KeepAwake():
-                        anyfw.BackupJob(env, ui, edl, backups_root, SITE, LOADER_SHA, USB_VID, PID_EDL, tool).run()
+                        result = anyfw.BackupJob(env, ui, edl, backups_root, SITE, LOADER_SHA, USB_VID, PID_EDL, tool).run()
             elif i == 0:
-                Upgrade(env, ui, edl, image_dir, backups_root, one_go=True).run()
+                result = Upgrade(env, ui, edl, image_dir, backups_root, one_go=True).run()
             elif i == 1:
-                Backup(env, ui, edl, backups_root).run()
+                result = Backup(env, ui, edl, backups_root).run()
             elif i == 2:
-                Restore(env, ui, edl, backups_root).run()
+                result = Restore(env, ui, edl, backups_root).run()
             elif i == 3:
-                Heal(env, ui, adb_runner=heal_runner).run()
+                result = Heal(env, ui, adb_runner=heal_runner).run()
             elif i == 4:
-                Upgrade(env, ui, edl, image_dir, backups_root).run()
+                result = Upgrade(env, ui, edl, image_dir, backups_root).run()
             else:
                 ui.say("  Bye.")
                 return 0
@@ -3381,6 +3403,8 @@ def menu(ui, env, edl, backups_root, image_dir, heal_runner=None) -> int:
             ui.info("stopped; back to the menu")
         except Abort as e:
             ui.bad(str(e))
+        if not result or result in ("started", "not observed"):     # a problem it got past is none
+            offer_log(ui, env, ("Install", "Back up", "Restore", "Heal", "Upgrade")[i], image_dir, began)
 
 
 if __name__ == "__main__":
