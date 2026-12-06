@@ -29,5 +29,8 @@ if [ -z "$PY" ]; then
   exit 1
 fi
 "$PY" -I -W ignore bookedos.py "$@"
+RC=$?
 echo
-read -r -p "Press Enter to close."
+# the installer's own result is this file's result: a closing prompt that meets the end of its input is not a failure
+read -r -p "Press Enter to close." || true
+exit $RC

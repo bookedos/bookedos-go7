@@ -65,7 +65,13 @@ jobs:
           for secret in (url, *[part for part in url.split("/") if len(part) >= 16]):
               shown = shown.replace(secret, "[address]")
           print(shown)
-          if r.returncode != 0:
+          # kits up to installer 3.15: the Mac start file ends with its closing prompt, which answers 1 at the end of
+          # its input although the installer itself ended well ("Bye.")
+          import re
+          v = re.search(r"installer (\d+)\.(\d+)", out)
+          old_mac_prompt = (sys.platform == "darwin" and r.returncode == 1 and "Bye." in out
+                            and v is not None and (int(v[1]), int(v[2])) < (3, 16))
+          if r.returncode != 0 and not old_mac_prompt:
               sys.exit(f"the kit ended with exit code {r.returncode}")
           for need in ("installer files complete", "USB ready", "What would you like to do?", "Bye."):
               if need not in out:
