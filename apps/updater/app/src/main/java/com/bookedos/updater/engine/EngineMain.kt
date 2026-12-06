@@ -8,6 +8,7 @@ import com.bookedos.updater.core.Channel
 import com.bookedos.updater.core.DevSwitch
 import com.bookedos.updater.core.DirFsOps
 import com.bookedos.updater.core.Engine
+import com.bookedos.updater.core.Health
 import com.bookedos.updater.core.InstallCheck
 import com.bookedos.updater.core.Json
 import com.bookedos.updater.core.MetaSetter
@@ -52,6 +53,8 @@ object EngineMain {
     private val COMPONENT = Regex("[A-Za-z0-9_.$]{1,120}")
     /** How long the system must stay up, unchanged, before an update counts as started well. */
     private const val SETTLE_MS = 30_000L
+    private const val EXEC_MS = 60_000L
+    private const val COMPILE_MS = 20 * 60_000L          // compiling one app after an update
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -121,7 +124,7 @@ object EngineMain {
         publish(engine)
         // tell the app, so it can say what happened without being opened
         exec("/system/bin/cmd", "activity", "broadcast", "--user", "0", "-n", "$PKG/.EngineReceiver", "-a", "$PKG.ENGINE_STATUS")
-        for (p in result.compile) log("compile $p: " + exec("/system/bin/cmd", "package", "compile", "-m", "speed", "-f", p).second.lines().lastOrNull())
+        for (p in result.compile) log("compile $p: " + execFor(COMPILE_MS, "/system/bin/cmd", "package", "compile", "-m", "speed", "-f", p).second.lines().lastOrNull())
         googleUpdaterOff()
     }
 
@@ -328,27 +331,13 @@ object EngineMain {
         }
     }
 
-    /**
-     * Whether the system that just started is one to keep: it reached "boot completed", the same system process is
-     * still there after a wait (no crash loop), the core services run, and the package manager and a home screen answer.
-     */
+    /** Whether the system that just started is one to keep: core Health, asked with this device's own commands. */
     private fun healthy(): Boolean {
-        fun prop(k: String) = exec("/system/bin/getprop", k).second
-        fun pid() = exec("/system/bin/pidof", "system_server").second
-        val before = pid()
         // a development device: a test of the undo marks the start as not well, in the engine's own folder
         if (File(DEV, "unwell").exists()) return verdict("marked not well for a test")
-        if (before.isEmpty() || prop("sys.boot_completed") != "1") return verdict("the system is not up")
-        Thread.sleep(SETTLE_MS)
-        if (pid() != before) return verdict("the system process restarted")
-        for (service in listOf("zygote", "surfaceflinger", "servicemanager", "epdbridge")) {
-            val state = prop("init.svc.$service")
-            if (state.isNotEmpty() && state != "running") return verdict("$service is $state")
-        }
-        if (!exec("/system/bin/cmd", "package", "path", "android").second.startsWith("package:")) return verdict("the package manager does not answer")
-        val home = exec("/system/bin/cmd", "package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME").second
-        if (!home.lines().last().contains('/')) return verdict("no home screen")
-        return true
+        val why = Health({ exec("/system/bin/getprop", it).second }, { exec("/system/bin/pidof", it).second },
+            { c -> exec(*c.toTypedArray()).let { (code, out) -> if (code == 0) out else null } }, { Thread.sleep(it) }, SETTLE_MS).problem()
+        return why == null || verdict(why)
     }
 
     private fun verdict(why: String): Boolean { log("not well: $why"); return false }
@@ -395,10 +384,15 @@ object EngineMain {
     private fun rootIsReadOnly(): Boolean =
         File("/proc/mounts").readLines().map { it.split(' ') }.lastOrNull { it.size > 3 && it[1] == "/" }?.get(3)?.split(',')?.contains("ro") ?: false
 
-    private fun exec(vararg command: String): Pair<Int, String> = try {
+    private fun exec(vararg command: String): Pair<Int, String> = execFor(EXEC_MS, *command)
+
+    private fun execFor(limitMs: Long, vararg command: String): Pair<Int, String> = try {
+        // a command that never ends (a hung package service) must not hold the engine and its lock for ever
         val p = ProcessBuilder(*command).redirectErrorStream(true).start()
-        val out = p.inputStream.bufferedReader().readText().trim()
-        p.waitFor() to out
+        var out = ""
+        val reader = Thread { out = try { p.inputStream.bufferedReader().readText().trim() } catch (_: Exception) { "" } }.apply { isDaemon = true; start() }
+        if (p.waitFor(limitMs, java.util.concurrent.TimeUnit.MILLISECONDS)) { reader.join(2000); p.exitValue() to out }
+        else { p.destroyForcibly(); log("no answer in time: ${command.joinToString(" ")}"); -1 to "" }
     } catch (e: Exception) { -1 to "" }
 
     private fun log(line: String) {

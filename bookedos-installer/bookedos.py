@@ -59,7 +59,7 @@ if __name__ == "__main__":
     # wholedisk.py imports this module as "bookedos": one module, so its errors are this file's errors
     sys.modules.setdefault("bookedos", sys.modules[__name__])
 
-VERSION = "3.15"
+VERSION = "3.16"
 HERE = Path(__file__).resolve().parent
 # The kit a person downloads shows only the starters, README.md, backups and logs at its top; this file, the tests and
 # the payload sit in its installer-files folder. What the person keeps (backups, logs, the fetched loader, resume
@@ -1361,14 +1361,18 @@ class Edl:
         return (r.stdout + r.stderr).replace("\r", "")
 
     def adb_to_edl(self) -> str:
-        """'sent' when the device was told to restart into EDL mode; else 'unauthorized', 'many', 'other' or 'none'."""
+        """'sent' when the device was told to restart into EDL mode; else 'unauthorized', 'many', 'other', 'refused'
+        or 'none'."""
         out = self._adb("devices")
         lines = [l for l in out.splitlines()[1:] if l.strip() and not l.startswith("*")]
         ready = [l.split("\t")[0] for l in lines if l.endswith("\tdevice")]
-        if len(ready) > 1:
+        waiting = [l for l in lines if l.endswith("\tunauthorized")]
+        if len(ready) > 1 or (ready and waiting):
+            # also one allowed device beside one still asking: the allowed one may be another reader, and the Go 7 the
+            # one waiting for its answer (review 2026-12-06)
             return "many"
         if not ready:
-            return "unauthorized" if any(l.endswith("\tunauthorized") for l in lines) else "none"
+            return "unauthorized" if waiting else "none"
         serial = ready[0]
         brand = self._adb("-s", serial, "shell", "getprop", "ro.product.brand").strip().lower()
         booked = self._adb("-s", serial, "shell", "getprop", "ro.booxos.build").strip()
@@ -1377,7 +1381,10 @@ class Edl:
         for line in diag.device(lambda text: self._adb("-s", serial, "shell", text)):
             self.ui.log(line)
         self.ui.ok("device connected with USB debugging: switching it to EDL mode")
-        self._adb("-s", serial, "reboot", "edl")
+        said = self._adb("-s", serial, "reboot", "edl").strip()
+        if said.lower().startswith(("error", "adb: error", "adb: unable")):
+            self.ui.log("[installer] the restart into EDL mode was refused: " + said[:200])
+            return "refused"        # not "sent": the next look tries again, and the cable steps follow in time
         return "sent"
 
     def wait(self, timeout=1800, cable_after=90) -> bool:
@@ -1664,25 +1671,29 @@ class Edl:
         return True
 
     def verify_erased(self, name: str, scratch: Path) -> bool:
-        """After an erase: the whole partition read back, every byte one erased value (0x00 or 0xFF, the same
-        throughout). True only then. Raises TransportDead. About 50 minutes for the Go 7's personal data."""
+        """After an erase: the whole partition read back, every 4096-byte block entirely 0x00 or entirely 0xFF. True
+        only then. Raises TransportDead. About 50 minutes for the Go 7's personal data.
+        Until 2026-12-06 the first byte decided one value for the whole partition; storage that answers an erase
+        partly with zeros and partly with FF (session.erase writes zeros where the loader refuses) then failed every
+        time, after the data was already gone, and left the device in flashing mode."""
         e = self.table[name]
-        size, fill = e["size"], None
+        size = e["size"]
         n = (size + CHUNK - 1) // CHUNK
+        block, zero, ff = 4096, bytes(4096), b"\xff" * 4096
         for i in range(n):
             length = min(CHUNK, size - i * CHUNK)
             got = self.read_sectors(e["offset"] + i * CHUNK, length, scratch)
             try:
                 if got is None:
                     return False
-                if fill is None:
-                    with open(scratch, "rb") as f:
-                        first = f.read(1)
-                    fill = first[0] if first else None
-                    if fill not in (0x00, 0xFF):
-                        return False
-                if got != fill_chunk_sha(length, fill):
-                    return False
+                if got not in (fill_chunk_sha(length, 0x00), fill_chunk_sha(length, 0xFF)):
+                    with open(scratch, "rb") as f:          # a mix: each block must still be one erased value
+                        while True:
+                            piece = f.read(block)
+                            if not piece:
+                                break
+                            if piece != zero[:len(piece)] and piece != ff[:len(piece)]:
+                                return False
             finally:
                 if scratch.exists():
                     scratch.unlink()
@@ -1704,6 +1715,9 @@ class Edl:
         now = self.active_slot()
         if slot is None and now in ("a", "b"):
             slot = now          # a full restore of a backup that does not say its slot: the table just put back decides
+        if now not in ("a", "b"):
+            # both slots marked, or neither, or unreadable: nothing here says which system would start
+            return "the system slot the device would start from cannot be read"
         if now != slot:
             if slot == "a":
                 return "the device would start from its second system slot (or the slot cannot be read)"
@@ -2627,6 +2641,7 @@ class Heal:
         self.serial = None
         self.wait_seconds = wait_seconds
         self.removed_file = STATE / "heal-removed.txt"
+        self.settings_file = STATE / "heal-settings.json"
 
     def adb(self, *args, timeout=120) -> str:
         a = (["-s", self.serial] if self.serial and args[:1] != ("devices",) else []) + list(args)
@@ -2675,8 +2690,9 @@ class Heal:
         ui.head("Heal the stock firmware")
         ui.say("  Removes the Onyx cloud, store, updater and telemetry apps for the main user, and")
         ui.say("  points time sync, connectivity checks and DNS at neutral services (Quad9 over TLS).")
-        ui.say("  Nothing is wiped. Undo is available on this screen. Onyx puts its own time server")
-        ui.say("  back at every boot; that one setting does not stick.")
+        ui.say("  Your files stay, and the removed apps keep their own data for Undo, which is on this")
+        ui.say("  screen and also puts your earlier settings back. Onyx puts its own time server back")
+        ui.say("  at every boot; that one setting does not stick.")
         i = ui.pick("What now?", ["Heal", "Undo a previous heal", "Back"])
         if i is None or i == 2:
             return False
@@ -2704,8 +2720,14 @@ class Heal:
             if pkg not in before:
                 ui.info(f"{what}: not present")
                 continue
-            r = self.adb("shell", "pm", "uninstall", "--user", "0", pkg).strip()
+            # -k keeps the app's own data (alarms, recordings' index, mail settings), so Undo brings it back whole
+            r = self.adb("shell", "pm", "uninstall", "-k", "--user", "0", pkg).strip()
             (removed if r.endswith("Success") else failed).append((pkg, what, r))
+        # what each setting was, kept once (a second Heal must not record the healed values), so Undo can put it back
+        STATE.mkdir(exist_ok=True)
+        if not self.settings_file.exists():
+            was = {k: self.adb("shell", "settings", "get", "global", k).strip() for k, _ in HEAL_SETTINGS}
+            self.settings_file.write_text(json.dumps(was, indent=1) + "\n")
         for key, val in HEAL_SETTINGS:
             self.adb("shell", "settings", "put", "global", key, val)
         # check it all took
@@ -2730,14 +2752,47 @@ class Heal:
 
     def undo(self) -> bool:
         ui = self.ui
+        # only what Heal removed comes back: an app the owner had removed before stays removed. A heal by an older
+        # installer left no list of its own; then every app Heal knows is put back, as before.
+        mine = set(self.removed_file.read_text().split()) if self.removed_file.exists() else None
         for pkg, what in HEAL_PACKAGES:
+            if mine is not None and pkg not in mine:
+                continue
             r = self.adb("shell", "cmd", "package", "install-existing", pkg).strip()
             ui.info(f"{what}: {r.splitlines()[-1] if r else 'no answer'}")
+        try:
+            was = json.loads(self.settings_file.read_text()) if self.settings_file.exists() else None
+        except ValueError:
+            was = None
         for key, _ in HEAL_SETTINGS:
-            self.adb("shell", "settings", "delete", "global", key)
-        if self.removed_file.exists():
-            self.removed_file.unlink()
-        ui.ok("undo complete: the Onyx apps are back and the settings are the firmware's own again")
+            old = (was or {}).get(key)
+            if old in (None, "", "null"):
+                self.adb("shell", "settings", "delete", "global", key)
+            else:
+                self.adb("shell", "settings", "put", "global", key, old)
+        # check it all took before saying so
+        after = self.installed()
+        missing = [w for p, w in HEAL_PACKAGES if (mine is None or p in mine) and p not in after]
+        wrong = []
+        for key, _ in HEAL_SETTINGS:
+            old = (was or {}).get(key)
+            want = "null" if old in (None, "", "null") else old
+            if self.adb("shell", "settings", "get", "global", key).strip() != want:
+                wrong.append(key)
+        if missing or wrong:
+            for w in missing:
+                ui.bad(f"{w} did not come back")
+            for k in wrong:
+                ui.bad(f"the setting {k} is not what it was before Heal")
+            ui.say("  Nothing else was changed. Run Undo again; the list of what to put back is kept.")
+            return False
+        for f in (self.removed_file, self.settings_file):
+            if f.exists():
+                f.unlink()
+        if was is None:
+            ui.ok("undo complete: the Onyx apps are back and the settings are the firmware's own again")
+        else:
+            ui.ok("undo complete: the Onyx apps are back and the settings are what they were before Heal")
         return True
 
 

@@ -695,6 +695,7 @@ class HealJob(unittest.TestCase):
         ui = Quiet(answers)
         h = B.Heal(B.Env(ui, dry_run=True), ui, adb_runner=runner, wait_seconds=4)
         h.removed_file = B.STATE / "heal-removed.txt"
+        h.settings_file = B.STATE / "heal-settings.json"
         return h.run(), ui
 
     def test_heal_removes_the_onyx_packages_sets_the_settings_and_checks_both(self):
@@ -737,6 +738,34 @@ class HealJob(unittest.TestCase):
         ok, ui = self.heal(["2"], run)
         self.assertTrue(ok)
         self.assertIn("com.onyx.android.ksync", run(["shell", "pm", "list", "packages"]))
+
+    def test_undo_puts_back_the_owners_own_settings_and_only_what_heal_removed(self):
+        run = B.fake_adb()
+        run(["shell", "settings", "put", "global", "private_dns_mode", "hostname"])
+        run(["shell", "settings", "put", "global", "private_dns_specifier", "my.own.dns"])
+        run(["shell", "pm", "uninstall", "--user", "0", "com.onyx.mail"])        # the owner removed this one long ago
+        seen = []
+        both = lambda args: (seen.append(args), run(args))[1]
+        self.assertTrue(self.heal(["1"], both)[0])
+        self.assertTrue(all("-k" in a for a in seen if a[-4:-1] != [] and "uninstall" in a), seen)
+        self.assertTrue(self.heal(["1"], both)[0])                               # a second heal must not record healed values
+        ok, ui = self.heal(["2"], both)
+        self.assertTrue(ok, ui.text)
+        self.assertEqual(run(["shell", "settings", "get", "global", "private_dns_specifier"]).strip(), "my.own.dns")
+        self.assertEqual(run(["shell", "settings", "get", "global", "ntp_server"]).strip(), "null")
+        packages = run(["shell", "pm", "list", "packages"])
+        self.assertIn("com.onyx.android.ksync", packages)
+        self.assertNotIn("com.onyx.mail", packages)
+        self.assertIn("what they were before Heal", ui.text)
+
+    def test_undo_that_does_not_take_says_so(self):
+        run = B.fake_adb()
+        self.heal(["1"], run)
+        stuck = lambda args: "" if args[-2:-1] == ["install-existing"] else run(args)
+        ok, ui = self.heal(["2"], stuck)
+        self.assertFalse(ok)
+        self.assertIn("did not come back", ui.text)
+        self.assertTrue((B.STATE / "heal-removed.txt").exists())
 
     def test_two_android_devices_are_not_guessed_between(self):
         base = B.fake_adb()
@@ -872,6 +901,37 @@ class EndToEnd(unittest.TestCase):
             edl.gpt()
             self.assertIsNone(edl.restart_blocker(scratch, m["active_slot"], clear_command=True))
             self.assertIn("slot the backup ran on", edl.restart_blocker(scratch, "b", clear_command=True))
+
+    def test_no_restart_when_the_slot_that_would_start_cannot_be_read(self):
+        # an older backup that does not say its slot, and a table whose two slots are both marked or both not
+        for both in (True, False):
+            with tempfile.TemporaryDirectory() as td:
+                ui = Quiet()
+                env, dev, edl = make(ui)
+                for n, e in dev.layout.items():
+                    if n.endswith(("_a", "_b")):
+                        e["active"] = both
+                edl.gpt()
+                why = edl.restart_blocker(Path(td) / "probe", None, clear_command=True)
+                self.assertIn("cannot be read", why or "restart allowed")
+
+    def test_an_erase_that_reads_back_partly_zeros_partly_ff_counts_as_erased(self):
+        with tempfile.TemporaryDirectory() as td:
+            ui = Quiet()
+            env, dev, edl = make(ui)
+            edl.gpt()
+            size = edl.table["userdata"]["size"]
+            half = (size // 2) // 4096 * 4096
+            dev.data["userdata"] = bytes(half) + b"\xff" * (size - half)
+            self.assertTrue(edl.verify_erased("userdata", Path(td) / "s"))
+            dev.data["userdata"] = bytes(size)
+            self.assertTrue(edl.verify_erased("userdata", Path(td) / "s"))
+            # one block that is neither: not erased
+            dev.data["userdata"] = bytes(half) + b"\xff" * 4096 + b"\x00\x01" + b"\xff" * (size - half - 4098)
+            self.assertFalse(edl.verify_erased("userdata", Path(td) / "s"))
+            # a block of mixed zero and FF bytes is not an erased block either
+            dev.data["userdata"] = b"\x00\xff" * (size // 2)
+            self.assertFalse(edl.verify_erased("userdata", Path(td) / "s"))
 
     def test_the_whole_device_module_proves_itself(self):
         import wholedisk
@@ -1029,6 +1089,19 @@ class AdbIntoEdl(unittest.TestCase):
         last = [states[-1]]
         e.present = lambda: next(seq, last[0])
         return e, calls
+
+    def test_an_allowed_device_beside_one_still_asking_is_never_restarted(self):
+        ui = Quiet()
+        e, calls = self.edl(ui, "List of devices attached\nOTHER1\tdevice\nGO7\tunauthorized\n", [{"adb": ["2207:0006"]}])
+        self.assertEqual(e.adb_to_edl(), "many")
+        self.assertFalse([c for c in calls if "reboot" in c])
+
+    def test_a_refused_restart_is_not_reported_as_sent(self):
+        ui = Quiet()
+        e, calls = self.edl(ui, "List of devices attached\nABC123\tdevice\n", [{"adb": ["2207:0006"]}])
+        inner = e._adb
+        e._adb = lambda *a, **k: "error: closed\n" if "reboot" in a else inner(*a, **k)
+        self.assertEqual(e.adb_to_edl(), "refused")
 
     def test_usb_debugging_reaches_edl_without_the_cable(self):
         ui = Quiet()

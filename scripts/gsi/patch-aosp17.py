@@ -145,7 +145,7 @@ UPDATER_APK = f"{BASE}/apps/updater/dist/bookedupdater-1.4.5.apk"
 # 1.2.0 was 5da143b8: (system updates, module guard,
 # Settings' Google Play system update row), on the unit since 17.0.10; the 1.0 the June rebake had (d068f88e) is
 # superseded (2026-11-11); the frozen 1.0 in the rebake folder keeps its own pin in PINNED
-UPDATER_PIN = "d58220db50a6"
+UPDATER_PIN = "b37f1b4c3e2e"
 UPDATER_SYS = f"{BASE}/apps/updater/system"
 EARLYGUARD = f"{UPDATER_SYS}/earlyguard/bookedos-earlyguard"     # static, built by tools/gsi/build-earlyguard.sh
 BOOXCHARGER_SH = f"{BASE}/tools/epdbridge/booxcharger.sh"            # off-mode charging frame, called by booxboot.rc

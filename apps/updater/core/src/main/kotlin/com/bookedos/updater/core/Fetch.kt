@@ -107,6 +107,7 @@ object Fetch {
     }
 
     private const val STOPPED = "The download stopped"
+    private const val ROOM_MIN = 8L shl 20
 
     /**
      * [file], kept going: a connection that drops part way (it happened at 82% of 940 MB on Wi-Fi, 2026-12-05) is
@@ -117,11 +118,15 @@ object Fetch {
                       tries: Int = 6, pause: (Long) -> Unit = { Thread.sleep(it) }) {
         val part = File(dst.path + ".part")
         var left = tries
+        var best = if (part.isFile && part.length() <= size) part.length() else 0      // the furthest any attempt got: only passing it counts as new
         while (true) {
-            val before = if (part.isFile) part.length() else 0
             try { file(url, dst, size, sha256, progress, cancelled); return } catch (e: Failed) {
                 if (e.message?.startsWith(STOPPED) != true) throw e
-                if ((if (part.isFile) part.length() else 0) > before) left = tries else left--
+                val have = if (part.isFile) part.length() else 0
+                // a full disk looks like a dropped connection from here; trying again cannot help
+                val room = (dst.parentFile ?: File(".")).usableSpace
+                if (room < minOf(size - have, ROOM_MIN)) throw Failed("Not enough free space to download the update", e)
+                if (have > best) { best = have; left = tries } else left--
                 if (left <= 0 || cancelled()) throw e
                 pause(minOf(30_000L, 2_000L * (tries - left + 1)))
             }

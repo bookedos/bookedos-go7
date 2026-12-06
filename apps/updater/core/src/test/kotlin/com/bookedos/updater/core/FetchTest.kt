@@ -20,6 +20,7 @@ class FetchTest {
     private val work = T.tempDir("fetch")
     private val ranges = ArrayList<String?>()
     private var cutAfter = -1
+    private var cutAlways = -1
     private val override = HashMap<String, ByteArray>()
     private val server: HttpServer = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
         createContext("/") { x ->
@@ -31,6 +32,7 @@ class FetchTest {
             val from = range?.removePrefix("bytes=")?.substringBefore('-')?.toIntOrNull() ?: 0
             var part = body.copyOfRange(from, body.size)
             if (cutAfter >= 0) { part = part.copyOf(minOf(cutAfter, part.size)); cutAfter = -1 }
+            if (cutAlways >= 0) part = part.copyOf(minOf(cutAlways, part.size))
             if (range != null) x.responseHeaders.add("Content-Range", "bytes $from-${body.size - 1}/${body.size}")
             x.sendResponseHeaders(if (range != null) 206 else 200, part.size.toLong())
             x.responseBody.use { it.write(part) }
@@ -98,6 +100,22 @@ class FetchTest {
         val none = File(work, "none.zip"); waits.clear()
         val e = assertThrows(Fetch.Failed::class.java) { Fetch.fileKeptGoing(path, none, bundle.size + 5L, "0".repeat(64), tries = 3, pause = { waits.add(it) }) }
         assertTrue(e.message!!.startsWith("The download stopped")); assertEquals(3, waits.size)
+    }
+
+    @Test
+    fun aServerThatKeepsStartingOverIsGivenUpOn() {
+        // every answer is the whole file again, cut at the same place: the part file never passes its furthest point
+        val bundle = ReleaseFixtureTest.bundle
+        val dst = File(work, "loop.zip")
+        val path = "$url/v2/go7/lineage/releases/2026112001/go7-bookedos-1.0.2-patch.zip"
+        File(dst.path + ".part").writeBytes(ByteArray(bundle.size + 1))        // too long: dropped, so each try starts at 0
+        var waits = 0
+        cutAlways = 300
+        try {
+            assertThrows(Fetch.Failed::class.java) { Fetch.fileKeptGoing(path, dst, bundle.size.toLong(), Bytes.sha256Hex(bundle), tries = 4,
+                pause = { waits++; File(dst.path + ".part").writeBytes(ByteArray(bundle.size + 1)) }) }
+        } finally { cutAlways = -1 }
+        assertEquals(4, waits)
     }
 
     @Test

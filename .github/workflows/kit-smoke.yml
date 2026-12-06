@@ -2,13 +2,13 @@
 # unpacked, its start file run, and the menu must appear with the USB library loaded. Run it on a kit after uploading it and
 # before telling anyone it exists (2026-12-02: a kit stopped on every Mac without a USB library of its own; 2026-12-03: a
 # kit failed on every Windows computer).
+# The kit's address is unlisted and this repository is public: it comes only from the repository secret KIT_GO7_URL
+# (set a new kit's address there before a run), never from an input, which would be public. The kit's own process is
+# not given the address, and the address is cut out of what the run prints.
 name: Kit start-up
 on:
   workflow_dispatch:
     inputs:
-      url:
-        description: The kit zip's address. Leave empty for the kit on the site (its address is the repository secret KIT_GO7_URL and is not printed).
-        required: false
       sha256:
         description: The zip's SHA-256
         required: true
@@ -26,16 +26,16 @@ jobs:
       - name: Download, check, unpack, start, quit
         shell: python
         env:
-          KIT_URL: ${{ inputs.url || secrets.KIT_GO7_URL }}
+          KIT_URL: ${{ secrets.KIT_GO7_URL }}
           KIT_SHA256: ${{ inputs.sha256 }}
         run: |
           import hashlib, os, subprocess, sys, urllib.request, zipfile
           from pathlib import Path
-          url, want = os.environ["KIT_URL"], os.environ["KIT_SHA256"].strip().lower()
+          url, want = os.environ.pop("KIT_URL", ""), os.environ["KIT_SHA256"].strip().lower()   # popped: the kit's process never sees it
           zpath = Path("kit.zip")
           h = hashlib.sha256()
           if not url:
-              sys.exit("no address: give one, or set the repository secret KIT_GO7_URL")
+              sys.exit("no address: set the repository secret KIT_GO7_URL")
           # the update host refuses Python's own client name
           req = urllib.request.Request(url, headers={"User-Agent": "bookedos-kit-check/1"})
           with urllib.request.urlopen(req) as r, open(zpath, "wb") as f:
@@ -55,13 +55,18 @@ jobs:
           if os.name == "nt":
               cmd = ["cmd", "/c", str(top / "Start on Windows.bat")]
           elif sys.platform == "darwin":
-              cmd = ["sh", str(top / "Start on Mac.command")]
+              cmd = [str(top / "Start on Mac.command")]      # run as a double-click runs it: by its own executable bit
           else:
               cmd = ["sh", str(top / "start-on-linux.sh")]
           # the answers a person would give: fetch the loader, no to anything optional, then Quit
           r = subprocess.run(cmd, input="y\nn\n5\n5\n\n\n", capture_output=True, text=True, timeout=1200)
           out = r.stdout + r.stderr
-          print(out[-6000:])
+          shown = out[-6000:]
+          for secret in (url, *[part for part in url.split("/") if len(part) >= 16]):
+              shown = shown.replace(secret, "[address]")
+          print(shown)
+          if r.returncode != 0:
+              sys.exit(f"the kit ended with exit code {r.returncode}")
           for need in ("installer files complete", "USB ready", "What would you like to do?", "Bye."):
               if need not in out:
                   sys.exit(f"the kit did not get as far as: {need}")
