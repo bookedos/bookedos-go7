@@ -2665,11 +2665,24 @@ class Heal:
             out = self.adb("devices")
             lines = [l for l in out.splitlines()[1:] if l.strip() and not l.startswith("*")]
             ready = [l.split("\t")[0] for l in lines if l.endswith("\tdevice")]
-            if len(ready) > 1:
+            waiting = [l for l in lines if l.endswith("\tunauthorized")]
+            if len(ready) > 1 or (ready and waiting):
+                # also one allowed device beside one still asking: the allowed one may not be the one meant
                 ui.bad("more than one Android device is connected; leave only the Go 7 plugged in")
                 return False
             if ready:
                 self.serial = ready[0]
+                # what Heal removed and what the settings were is kept per device: two readers healed from one
+                # folder must each get their own state back
+                tag = re.sub(r"[^A-Za-z0-9]", "", self.serial)[:32] or "device"
+                for name in ("removed_file", "settings_file"):
+                    f = getattr(self, name)
+                    mine = f.with_name(f"{f.stem}-{tag}{f.suffix}")
+                    if f.name.startswith("heal-") and f"-{tag}" not in f.name:
+                        # a heal by an installer before 3.16 left one unnamed list: it belongs to the first device seen
+                        if f.exists() and not mine.exists():
+                            f.rename(mine)
+                        setattr(self, name, mine)
                 brand = self.adb("shell", "getprop", "ro.product.brand").strip()
                 booked = self.adb("shell", "getprop", "ro.booxos.build").strip()
                 if booked or brand.lower() != "onyx":

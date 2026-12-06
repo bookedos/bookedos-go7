@@ -758,6 +758,37 @@ class HealJob(unittest.TestCase):
         self.assertNotIn("com.onyx.mail", packages)
         self.assertIn("what they were before Heal", ui.text)
 
+    def test_two_readers_healed_from_one_folder_each_get_their_own_state_back(self):
+        def reader(serial, dns, gone=None):
+            run = B.fake_adb()
+            run(["shell", "settings", "put", "global", "private_dns_specifier", dns])
+            if gone:
+                run(["shell", "pm", "uninstall", "--user", "0", gone])
+            return (lambda args: f"List of devices attached\n{serial}\tdevice\n" if args == ["devices"]
+                    else run(args[2:] if args[:1] == ["-s"] else args)), run
+        one, raw1 = reader("AAA111", "first.dns")
+        two, raw2 = reader("BBB222", "second.dns", gone="com.onyx.mail")
+        self.assertTrue(self.heal(["1"], one)[0])
+        self.assertTrue(self.heal(["1"], two)[0])
+        self.assertTrue(self.heal(["2"], two)[0])
+        self.assertTrue(self.heal(["2"], one)[0])
+        self.assertEqual(raw1(["shell", "settings", "get", "global", "private_dns_specifier"]).strip(), "first.dns")
+        self.assertEqual(raw2(["shell", "settings", "get", "global", "private_dns_specifier"]).strip(), "second.dns")
+        self.assertIn("com.onyx.mail", raw1(["shell", "pm", "list", "packages"]))
+        self.assertNotIn("com.onyx.mail", raw2(["shell", "pm", "list", "packages"]))
+
+    def test_heal_never_picks_an_allowed_device_beside_one_still_asking(self):
+        base = B.fake_adb()
+        seen = []
+
+        def two(args):
+            seen.append(args)
+            return "List of devices attached\nOTHER\tdevice\nGO7\tunauthorized\n" if args == ["devices"] else base(args)
+        ok, ui = self.heal(["1"], two)
+        self.assertFalse(ok)
+        self.assertIn("more than one Android device", ui.text)
+        self.assertFalse([a for a in seen if "uninstall" in a or "put" in a])
+
     def test_undo_that_does_not_take_says_so(self):
         run = B.fake_adb()
         self.heal(["1"], run)
@@ -765,7 +796,7 @@ class HealJob(unittest.TestCase):
         ok, ui = self.heal(["2"], stuck)
         self.assertFalse(ok)
         self.assertIn("did not come back", ui.text)
-        self.assertTrue((B.STATE / "heal-removed.txt").exists())
+        self.assertTrue(list(B.STATE.glob("heal-removed*.txt")))
 
     def test_two_android_devices_are_not_guessed_between(self):
         base = B.fake_adb()

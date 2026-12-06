@@ -16,11 +16,10 @@ The installer backs up the whole device first, so you can always go back.
 - An internet connection the first time. The installer fetches two tools it may not ship itself, and asks first:
   the Go 7's Firehose loader (it belongs to the chip maker; it comes from a public loader collection on GitHub and is
   used only if its checksum matches) and Google's adb tool.
-- The BookedOS installer, from the [releases page](https://github.com/bookedos/bookedos-go7/releases). Downloads on
-  bookedos.dev are paused while testers confirm the newest fixes.
-  Each installer names the Boox firmware it installs over: BookedOS 1.1.7 (installer 3.15) is for Boox firmware
-  4.3.1, BookedOS 1.0.1 (installer 3.3) for 4.2. The 1.1.7 kit is `go7-bookedos-1.1.7-installer.zip`, 1,188,712,783
-  bytes, sha256 `3d9589f48281d12ba2617284f217dd4888ef14ed3f9e40478f0db0e6b157cef4`. The firmware version is on the device information page of Boox's own
+- The BookedOS installer, from the [install page](https://bookedos.dev/install/go-7/).
+  Each installer names the Boox firmware it installs over: BookedOS 1.1.9 (installer 3.16) is for Boox firmware
+  4.3.1, BookedOS 1.0.1 (installer 3.3) for 4.2. The 1.1.9 kit is `go7-bookedos-1.1.9-installer.zip`, 1,188,713,938
+  bytes, sha256 `cdec876c2ad542452030e9488e96cd3f00ffff47d0dd34456bdecdd6ce75d355`. The firmware version is on the device information page of Boox's own
   Settings. An installer that does not know the device's firmware stops before it writes anything.
 
 ## 1. Start the installer

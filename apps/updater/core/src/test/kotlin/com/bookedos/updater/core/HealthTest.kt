@@ -48,6 +48,14 @@ class HealthTest {
         assertNull(once.health().problem()); assertEquals(listOf(30_000L, 10_000L, 10_000L), once.slept)
     }
 
+    @Test fun aHomeScreenThatAppearsLateMustAlsoStay() {
+        // absent at the first look, there after the wait, gone at the next look: not well
+        assertEquals("the home screen is not running", Device().apply { home = listOf("", "50", "", "") }.health().problem())
+        assertEquals("the home screen keeps restarting", Device().apply { home = listOf("", "50", "50", "60") }.health().problem())
+        val late = Device().apply { home = listOf("", "50", "50", "50") }
+        assertNull(late.health().problem()); assertEquals(listOf(30_000L, 10_000L, 10_000L), late.slept)
+    }
+
     @Test fun twoHomeScreensAndNoChoiceYetIsWell() {
         assertNull(Device().apply { homeLine = "android/com.android.internal.app.ResolverActivity"; home = listOf("") }.health().problem())
     }

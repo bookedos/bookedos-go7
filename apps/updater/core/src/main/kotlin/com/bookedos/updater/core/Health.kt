@@ -34,8 +34,8 @@ class Health(
         val pkg = home() ?: return "no home screen"
         if (pkg == CHOOSER) return null                 // two home screens and no choice yet: the person is asked, nothing crashed
         var pid = pidOf(pkg)
-        if (pid.isEmpty() || (homeBefore != null && homeBefore.isNotEmpty() && pid != homeBefore)) {
-            // it was restarted once or is still coming up: it must now stay
+        if (pid.isEmpty() || pid != homeBefore) {
+            // it was not there at the first look, was restarted once, or is still coming up: it must now stay
             sleep(homeMs)
             val again = pidOf(pkg)
             if (again.isEmpty()) return "the home screen is not running"
