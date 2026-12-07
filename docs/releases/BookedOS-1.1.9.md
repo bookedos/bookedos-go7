@@ -6,7 +6,7 @@ Kit: `go7-bookedos-1.1.9-installer.zip`, 1,188,717,868 bytes,
 sha256 `6a36538ba6875f47df3425f025b71f878347e65bb510cd86dcde98d5a0c035e9`. Download it from the
 [install page](https://bookedos.dev/install/go-7/).
 
-A device that already runs BookedOS gets 1.1.9 from Settings > System update, on the Beta channel.
+A device that already runs BookedOS gets 1.1.9 from Settings > System update, on the Stable channel (since 2026-12-07) and on Beta.
 
 ## Which devices
 
