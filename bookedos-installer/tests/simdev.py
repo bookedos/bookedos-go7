@@ -395,6 +395,7 @@ class Ui:
 
 class Env:
     loader = "loader"
+    recheck_wait = 0          # a pretend tablet that left USB is not waited for
 
     def usb_probe(self):
         return {"adb": True}

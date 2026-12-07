@@ -18,6 +18,7 @@ SECTOR = 512
 MAX_CHUNK = 16 << 20       # bytes per firehose read or program call
 ERASE_STEP = 1 << 30       # bytes per erase command
 ERASE_WAIT = 180           # seconds the loader has to answer one
+READ_WAIT = 120            # seconds the loader has for each answer of a read, and for any pause in its data
 
 
 # Interface claims the USB stack refused in this process (newest last). The EDL tool swallows a refused claim and
@@ -246,37 +247,80 @@ class Session:
             count -= n
         return bytes(out)
 
+    def _answer(self, wait: float, what: str):
+        """Read the loader's next <response>, giving it `wait` seconds. The tool's own waits give up after about four
+        quiet seconds, and the answer then arrives into the next command. (buf, response dict), or (buf, None) when
+        none came in time or the line is gone."""
+        fh = self.fh
+        buf, end, gone = b"", time.monotonic() + wait, 0
+        while time.monotonic() < end and gone < 50:
+            t0 = time.monotonic()
+            got = fh.cdc.read(timeout=None)
+            if got:
+                gone = 0
+                buf += bytes(got)
+                if b"<response value" in buf:
+                    r = fh.xml.getresponse(buf)
+                    if isinstance(r, dict) and "value" in r:
+                        return buf, r
+            else:                                        # a quiet line takes about a second to say so, a lost one no time
+                gone = gone + 1 if time.monotonic() - t0 < 0.1 else 0
+                time.sleep(0.02)
+        self.log(f"{what}: no answer from the loader in {wait - max(0.0, end - time.monotonic()):.1f} s"
+                 + (" (the line is gone)" if gone >= 50 else "") + f": {buf[:120]!r}")
+        return buf, None
+
     def _read_raw(self, start: int, n: int):
         """One firehose read into memory with large USB transfers. The tool's cmd_read_buffer pulls one 512-byte
         packet per transfer (about 6 MB/s on the Go 7); its file read uses 5 MiB transfers (about 30 MB/s). This is
-        the file read's protocol, kept in memory: the read command, the raw data, then the loader's ACK."""
+        the file read's protocol, kept in memory: the read command, the raw data, then the loader's ACK.
+        The loader has READ_WAIT seconds for each of its two answers and for any pause in the data: the tool's own
+        waits end a read after about four quiet seconds, which ended installs in their final check on a storage chip
+        that was briefly busy (2026-12-06, three users' logs: one read failed, the loader then took a restart
+        command). Every step that is late or fails is logged with its timing."""
         fh = self.fh
-        cmd = (f'<?xml version="1.0" ?><data><read SECTOR_SIZE_IN_BYTES="{fh.cfg.SECTOR_SIZE_IN_BYTES}"'
-               f' num_partition_sectors="{n}" physical_partition_number="0" start_sector="{start}"/>\n</data>')
-        rsp = fh.xmlsend(cmd, fh.skipresponse)
-        if not rsp.resp:
+        t0 = time.monotonic()
+        fh.cdc.flush()
+        fh.cdc.xmlread = True
+        fh.cdc.write(bytes(f'<?xml version="1.0" ?><data><read SECTOR_SIZE_IN_BYTES="{fh.cfg.SECTOR_SIZE_IN_BYTES}"'
+                           f' num_partition_sectors="{n}" physical_partition_number="0" start_sector="{start}"/>\n</data>',
+                           "utf-8"))
+        raw, r = self._answer(READ_WAIT, f"read at sector {start}: command")
+        ta = time.monotonic() - t0
+        if r is None:
+            return None
+        if r.get("value") != "ACK":
+            self.log(f"read at sector {start}: the loader refused the command after {ta:.1f} s: {raw[:200]!r}")
             return None
         fh.cdc.xmlread = False
-        buf = bytearray()
-        left = n * SECTOR
-        empty = 0
+        buf = bytearray(); left = n * SECTOR; quiet = None
         try:
             while left > 0:
+                t = time.monotonic()
                 tmp = fh.cdc.read(min(5 << 20, left))
                 if not tmp:
-                    empty += 1
-                    if empty > 50:
+                    quiet = quiet if quiet is not None else t
+                    if time.monotonic() - quiet > READ_WAIT or time.monotonic() - t < 0.001 and time.monotonic() - quiet > 5:
+                        self.log(f"read at sector {start}: the data stopped at {len(buf)} of {n * SECTOR} bytes, "
+                                 f"{time.monotonic() - t0:.1f} s in")
                         return None
+                    if time.monotonic() - t < 0.1:
+                        time.sleep(0.02)
                     continue
-                empty = 0
-                buf += tmp
-                left -= len(tmp)
+                quiet = None; buf += tmp; left -= len(tmp)
         finally:
             fh.cdc.xmlread = True
-        wd = fh.wait_for_data()
-        r = fh.xml.getresponse(wd)
-        if not isinstance(r, dict) or r.get("value") != "ACK":
+        td = time.monotonic() - t0
+        raw, r = self._answer(READ_WAIT, f"read at sector {start}: all data in after {td:.1f} s, closing answer")
+        took = time.monotonic() - t0
+        if r is None:
             return None
+        if r.get("value") != "ACK":
+            self.log(f"read at sector {start}: all data in after {td:.1f} s, then the loader answered {raw[:120]!r}")
+            return None
+        if took > 3:
+            self.log(f"read at sector {start}: slow but complete, {took:.1f} s "
+                     f"(command {ta:.1f} s, data {td - ta:.1f} s, closing answer {took - td:.1f} s)")
         return bytes(buf)
 
     def program(self, offset: int, data: bytes):

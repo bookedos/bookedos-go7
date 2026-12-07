@@ -59,7 +59,7 @@ if __name__ == "__main__":
     # wholedisk.py imports this module as "bookedos": one module, so its errors are this file's errors
     sys.modules.setdefault("bookedos", sys.modules[__name__])
 
-VERSION = "3.16"
+VERSION = "3.17"
 HERE = Path(__file__).resolve().parent
 # The kit a person downloads shows only the starters, README.md, backups and logs at its top; this file, the tests and
 # the payload sit in its installer-files folder. What the person keeps (backups, logs, the fetched loader, resume
@@ -195,7 +195,8 @@ BANNER = r"""
 TAGLINE = "  the private Android 17 for the Boox Go 7"
 
 ADB_STEPS = """
-  Connect the device with any USB cable, straight into this computer (no hub), and turn on USB debugging:
+  Connect the device straight into this computer (no hub) with a USB cable that carries data: USB-C at the
+  device, USB-C or USB-A at the computer. A charge-only cable shows nothing here. Then turn on USB debugging:
 
      1. On Boox's own system: open Apps, tap the menu (three lines) > App Management,
         and turn on USB debug mode.
@@ -1370,6 +1371,8 @@ class Edl:
         if len(ready) > 1 or (ready and waiting):
             # also one allowed device beside one still asking: the allowed one may be another reader, and the Go 7 the
             # one waiting for its answer (review 2026-12-06)
+            states = sorted(l.split("\t")[-1].strip() for l in lines)     # the states only: never a serial number
+            self.ui.log(f"[installer] adb lists {len(lines)} devices: {', '.join(states)}")
             return "many"
         if not ready:
             return "unauthorized" if waiting else "none"
@@ -2656,7 +2659,7 @@ class Heal:
     def device_ready(self) -> bool:
         ui = self.ui
         ui.say("  On Boox's own system: Apps > menu (three lines) > App Management > USB debug mode: on.")
-        ui.say("  On BookedOS USB debugging is already on: plug in a normal USB cable (or the EDL cable")
+        ui.say("  On BookedOS USB debugging is already on: plug in a USB data cable (or the EDL cable")
         ui.say("  without pressing its button), pull down the notifications, tap 'Charging this device")
         ui.say("  via USB' and choose File transfer.")
         ui.say("  When the device asks to allow USB debugging from this computer, allow it.")
@@ -2861,7 +2864,7 @@ class Upgrade:
             return False
         if self.one_go:
             ui.say("")
-            ui.say("  Install does it all in one go, about 1 to 2 hours, with nothing more to answer:")
+            ui.say("  Install does it all in one go, about 2 to 3 and a half hours, with nothing more to answer:")
             ui.say("    1. backs up the whole device to this computer, byte for byte, read twice (skipped if a")
             ui.say("       checked backup of this device is already here);")
             ui.say("    2. checks that backup again;")

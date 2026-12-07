@@ -266,6 +266,81 @@ class ALostConnection(Gate):
         got, ui, _ = self.install(disk, where, "_b")
         self.assertEqual(got, "verified", "\n".join(ui.lines[-12:]))
 
+    def test_one_unanswered_read_in_the_final_check_is_checked_again_on_a_new_connection(self):
+        """2026-12-06, five tablets: one read in the final check got no answer while the loader was still there (it took
+        a restart command seconds later). The check runs again on a new connection, nothing more is written, and the
+        install ends verified."""
+        disk, where = S.stock("_b")
+        got, _, clean = self.install(disk, where, "_b")
+        self.assertEqual(got, "verified")
+        shutil.rmtree(self.td / "backups", ignore_errors=True)
+
+        class Back(S.Env):
+            """The tablet is back in EDL mode after the lost read; once restarted it is on USB as BookedOS."""
+            def usb_probe(self):
+                return {"adb": True} if self.second.resets else {"edl": True}
+
+        for again_lost in (False, True):
+            with self.subTest(second_connection_lost=again_lost):
+                shutil.rmtree(self.td / "backups", ignore_errors=True)
+                disk, where = S.stock("_b")
+                before = disk.copy()
+                img, self.man = self.kit(where, disk.size)
+                first = S.Session(disk, lose_read=(clean.writes, 5))
+                second = S.Session(disk, unit=first.unit, lose_read=(0, 3) if again_lost else None)
+                opened = []
+
+                def factory(unit=""):
+                    opened.append(unit)
+                    return first if len(opened) == 1 else second
+                ui = S.Ui(code=lambda: S.started_code(disk, where, "_b"))
+                env = Back()
+                env.second = second
+                got = anyfw.Install(env, ui, S.Edl(), img, self.td / "backups", {KID: DER}, None, "", 0, 0, "gate",
+                                    session_factory=factory, confirmed=True).run()
+                text = "\n".join(ui.lines)
+                self.assertEqual(opened, ["", first.unit], "the new connection must be to the same tablet")
+                self.assertEqual((first.writes, second.writes), (clean.writes, 0), "the check wrote something")
+                self.assertEqual(first.resets, 0)
+                self.assertIn("reconnecting to run the check again", text)
+                if again_lost:
+                    self.assertEqual((got, second.resets), ("", 0), text)
+                    self.assertIn("every write was read back, but the final check did not finish", text)
+                    self.assertIn("partly written", text)
+                    self.unit = first.unit
+                    ok, rui, _ = self.restore(disk)
+                    self.assertTrue(ok, "\n".join(rui.lines[-8:]))
+                    self.assertEqual(disk.differing(before), [])
+                else:
+                    self.assertEqual((got, second.resets), ("verified", 1), text)
+                    self.assertEqual(S.would_start(disk, where, "_b", self.man, self.fw, before), [])
+                    self.assertFalse(list((self.td / "backups").rglob(anyfw.Recover.UNFINISHED)))
+
+    def test_a_difference_found_by_the_final_check_is_never_checked_again(self):
+        disk, where = S.stock("_b")
+        img, self.man = self.kit(where, disk.size)
+        sess = S.Session(disk)
+        real = sess.read
+        state = {"n": 0}
+
+        def read(off, n):
+            data = real(off, n)
+            if sess.writes and off == where["boot_b"][0] and not state["n"]:
+                state["n"] += 1
+                return bytes([data[0] ^ 1]) + data[1:]
+            return data
+        sess.read = read
+        opened = []
+
+        def factory(unit=""):
+            opened.append(unit)
+            return sess
+        ui = S.Ui()
+        got = anyfw.Install(S.Env(), ui, S.Edl(), img, self.td / "backups", {KID: DER}, None, "", 0, 0, "gate",
+                            session_factory=factory, confirmed=True).run()
+        self.assertEqual((got, len(opened), sess.resets), ("", 1, 0), "\n".join(ui.lines[-8:]))
+        self.assertIn("partly written", " ".join(ui.bads))
+
     def test_restore_whose_only_write_clears_a_waiting_command_is_never_restarted_halfway(self):
         """A tablet that already equals its backup, the backup holding a command for the recovery system: clearing it
         is Restore's one write. Lost, it must leave a tablet Restore finishes, not one restarted into that command."""

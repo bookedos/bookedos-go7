@@ -1124,8 +1124,11 @@ class AdbIntoEdl(unittest.TestCase):
     def test_an_allowed_device_beside_one_still_asking_is_never_restarted(self):
         ui = Quiet()
         e, calls = self.edl(ui, "List of devices attached\nOTHER1\tdevice\nGO7\tunauthorized\n", [{"adb": ["2207:0006"]}])
+        logged = []
+        ui.log = logged.append
         self.assertEqual(e.adb_to_edl(), "many")
         self.assertFalse([c for c in calls if "reboot" in c])
+        self.assertEqual(logged, ["[installer] adb lists 2 devices: device, unauthorized"])   # states, no serial numbers
 
     def test_a_refused_restart_is_not_reported_as_sent(self):
         ui = Quiet()

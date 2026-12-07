@@ -33,6 +33,7 @@ import txlog
 WRITTEN = ("super", "metadata", "misc", "userdata")          # plus vbmeta_<s>
 PROFILE_FILE = "go7-profile.json"                              # the signed profile, beside the payload manifest
 BOOT_WAIT = 15 * 60
+RECHECK_WAIT = 120                                             # for a tablet sent back into EDL mode to show up again
 
 
 class Stop(Exception):
@@ -233,6 +234,7 @@ class Install:
         self.left = None           # the backup folder of an operation that stopped on this unit before this run
         self.opened = None         # when this run's connection opened
         self.done = False          # BookedOS is complete on it
+        self.checking = False      # the writes are finished and read back; only the final check is left
 
     # ------------------------------------------------------------------ the session
     def _count(self):
@@ -279,6 +281,9 @@ class Install:
         if self.wrote:
             park(self.s)
             self.s = None
+            if self.checking:
+                ui.bad("BookedOS was written and every write was read back, but the final check did not finish, so the")
+                ui.bad("tablet is kept from starting. It counts as partly written until a check passes.")
             ui.bad("The tablet is partly written and cannot start like this. Choose Restore a backup (menu) and pick the")
             ui.bad("backup " + (self.left.name if self.left else "this installer just made") + ": it puts everything back.")
             after_a_lost_connection(ui, self.left.name if self.left else "")
@@ -287,17 +292,47 @@ class Install:
             self._end(restart=True)
         return ""
 
+    def _final_check(self, w, expected, protected):
+        """The last check only reads. When the tablet stops answering in it (2026-12-06, five tablets: one read went
+        unanswered minutes after the wipe, and each loader still took a restart command right after), the loader is
+        sent back into EDL mode and the whole check runs once more on a new connection. Nothing is written for it. A
+        tablet that does not come back, or a check that finds a difference, ends as before: it must not start."""
+        try:
+            return w.verify(expected, protected)
+        except sessmod.SessionLost as e:
+            self.ui.log(f"final check stopped: {e}")
+            note_loss(self.ui, self.env, self.s, self.opened, e)
+        ui, unit = self.ui, self.s.unit
+        ui.info("the tablet stopped answering during the final check; reconnecting to run the check again ...")
+        park(self.s)
+        self.s = None
+        wait = getattr(self.env, "recheck_wait", RECHECK_WAIT)
+        seen = lambda: bool(self.env.usb_probe().get("edl"))  # noqa: E731
+        end = time.time() + min(wait, 20)
+        while seen() and time.time() < end:                 # the old connection leaves the bus first
+            time.sleep(1)
+        end = time.time() + wait
+        while not seen():
+            if time.time() >= end:
+                raise Stop("the tablet did not come back on USB for the final check")
+            time.sleep(1)
+        self.s = self._open(unit)
+        self.opened = time.time()
+        ui.ok("connected again; running the final check from the start")
+        return install.Writer(self.s, w.gpt, w.plan, w.log, w.suffix).verify(expected, protected)
+
     def _run(self) -> str:
         ui = self.ui
         man = payload(self.image_dir)
         ui.head(f"Install {man.get('display', 'BookedOS')}")
         storage_ready(self.backups_root)   # before the tablet is asked for, not an hour into it
         ui.say("  1. The tablet is checked: only firmware this installer knows is changed.")
-        ui.say("  2. The whole tablet is copied to this computer, read twice (an hour or more). The copy usually takes 5 to 10 GB.")
+        ui.say("  2. The whole tablet is copied to this computer and read twice: 1 hour 15 minutes to 2 hours 15 minutes. The copy takes")
+        ui.say("     4 GB for a nearly empty tablet, up to about 55 GB for a full one.")
         ui.say("  3. BookedOS is written, every write read back, and checked once more before the restart.")
         ui.say("  Your personal data is wiped from the tablet; the backup holds it.")
-        ui.say("  All of it takes two to three hours. Charge the tablet to 80% or more first, plug the cable straight into")
-        ui.say("  this computer and leave it alone, and keep the computer awake.")
+        ui.say("  Step 3 takes about 25 minutes, all of it 2 to 3 and a half hours. Charge the tablet to 80% or more first, plug")
+        ui.say("  the cable straight into this computer and leave it alone, and keep the computer awake.")
         if not self.edl.wait():
             raise Stop("no EDL connection")
         self.s = self._open()
@@ -415,7 +450,8 @@ class Install:
         ui.progress_end()
         w.write_partition("misc", misc_new)
         ui.info("final check through the tablet's own new table ...")
-        w.verify(expected, protected)
+        self.checking = True                               # every write is on the tablet and was read back
+        self._final_check(w, expected, protected)
         log.close()
         self.wrote, self.done = False, True                # complete: from here on it may start
         txlog.remove(dest / Recover.UNFINISHED)
@@ -437,7 +473,8 @@ class BackupJob:
     def run(self):
         ui, inst = self.ui, self.inst
         ui.head("Back up the tablet")
-        ui.say("  Every byte of the tablet is copied to this computer and read twice (an hour or more). The copy usually takes 5 to 10 GB.")
+        ui.say("  Every byte of the tablet is copied to this computer and read twice: 1 hour 15 minutes to 2 hours 15 minutes.")
+        ui.say("  The copy takes 4 GB for a nearly empty tablet, up to about 55 GB for a full one.")
         try:
             storage_ready(self.backups_root)
         except (Stop, txlog.DurabilityError) as e:

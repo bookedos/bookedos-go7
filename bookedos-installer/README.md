@@ -18,11 +18,12 @@ The system is stored twice on the device (a spare copy), so a failed update can 
 ## What you need
 
 - A Boox Go 7 (the 7-inch Go 7, second generation).
-- A USB-C cable, with USB debugging turned on on the device: the installer switches it to EDL
+- A USB cable that carries data (USB-C at the device, USB-C or USB-A at the computer; a charge-only
+  cable does not work), with USB debugging turned on on the device: the installer switches it to EDL
   mode by itself. An EDL cable (a USB-C cable with a small button or switch) is only needed when
   the device does not start or USB debugging cannot be turned on.
 - Free space on the computer:
-  - whole-tablet backup: usually 5 to 10 GB, more on a full device (empty storage takes no space);
+  - whole-tablet backup: 4 GB for a nearly empty device, up to about 55 GB for a full one;
   - system-only backup: about 10 GB;
   - backup with your personal data: 10 GB plus what your data takes, compressed (the installer
     keeps an eye on the space as it goes and stops cleanly if it runs short);
@@ -64,8 +65,9 @@ shows the menu.
    unattended.
 1. **Back up the device.** Three kinds, none of which changes anything on the device:
    - **The whole tablet, byte for byte** (the safest): every byte of its storage, the system,
-     the firmware, its factory calibration and your personal data. About an hour; it takes
-     usually 5 to 10 GB on the computer, more on a full device. A dropped
+     the firmware, its factory calibration and your personal data. 1 hour 15 minutes to 2 hours
+     15 minutes; it takes 4 GB on the computer for a nearly empty device, up to about 55 GB for a
+     full one. A dropped
      cable costs one part: run the same backup again and it carries on.
    - **The system and your personal data** (apps, settings, notes, books).
    - **The system only**: about 7 minutes.
