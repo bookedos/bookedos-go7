@@ -83,6 +83,15 @@ class PageStateTest {
         assertEquals("The update was interrupted", i.heading)
     }
 
+    @Test fun anUndoneUpdateSaysWhatTheStartWasMissing() {
+        val st = mapOf("rolled_back" to mapOf("name" to "1.1.10", "reason" to "health"), "unwell" to mapOf("why" to "epdbridge is restarting"))
+        assertEquals("What it found: epdbridge is restarting.", PageState.of(input(status = st)).lines.last())
+        // a start that never got as far as the check (the early guard undid it) has no words of its own
+        val early = mapOf("rolled_back" to mapOf("name" to "1.1.10", "reason" to "starts"), "unwell" to mapOf("why" to "epdbridge is restarting"))
+        assertEquals(1, PageState.of(input(status = early)).lines.size)
+        assertEquals(1, PageState.of(input(status = mapOf("rolled_back" to mapOf("name" to "1.1.10", "reason" to "health")))).lines.size)
+    }
+
     @Test fun confirmingHasNoAction() {
         val s = PageState.of(input(status = mapOf("state" to "confirming", "pending" to mapOf("name" to "0.0.3"))))
         assertEquals("Finishing the update", s.heading)

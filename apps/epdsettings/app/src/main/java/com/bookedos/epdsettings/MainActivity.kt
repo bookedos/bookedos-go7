@@ -250,16 +250,30 @@ fun SettingsScreen(activity: ComponentActivity, launchIntent: Intent?) {
                 engineLog = try { File(dir, "engine_log").readLines().takeLast(14) } catch (e: Exception) { emptyList() }
                 engineProfiles = try { File(dir, "engine_profiles").readLines().take(12) } catch (e: Exception) { emptyList() }
             }
-            state = stateFile.read()
+            val ns = stateFile.read()
+            // a profile forced or released through epd.override while a page is open: reload, so every control acts on the one in force (R7.6)
+            if (ns["profile"] != state["profile"] || ns["profile_forced"] != state["profile_forced"] || (ns["profile"] != null && (ns["profile"] == "experimental") != config.refreshExperimental)) config = ConfigStore.load(activity)   // and whenever the bridge's profile disagrees with the page's (R12.3)
+            state = ns
             kotlinx.coroutines.delay(2000)
         }
     }
     val labels = remember(apps) { apps.associate { it.pkg to it.label } }
     fun labelOf(pkg: String) = if (pkg == "*") "Device" else labels[pkg] ?: try { activity.packageManager.getApplicationLabel(activity.packageManager.getApplicationInfo(pkg, 0)).toString() } catch (_: Exception) { pkg }
-    fun update(c: Config) { config = c; ConfigStore.save(activity, c) }
+    // saved for the profile this page shows; if it changed underneath, nothing is written and the page reloads (R10.8)
+    // [expect]: the profile the page shows (the Config it drew from), not the edited copy's, so a stale action never passes
+    // the check by carrying the new profile in (R11.1); a refusal reloads the Config and the bridge state at once (R11.3)
+    // the state read on both sides of the load, so a release landing between them is never half seen (R12.3)
+    fun refused() { var st = bridgeState(activity); var c = ConfigStore.load(activity); val st2 = bridgeState(activity); if (st2 != st) { st = st2; c = ConfigStore.load(activity) }; config = c; state = st }
+    fun update(c: Config, expect: Boolean = config.refreshExperimental) { if (ConfigStore.save(activity, c, expect)) config = c else refused() }
+    /* the stock refresh records and the Experimental switch: written line by line into the file as it is now, never by a whole save */
+    fun updateStock(edit: (Config) -> Config): Boolean {
+        val r = ConfigStore.editStock(activity, config.refreshExperimental, edit)
+        if (r != null) config = ConfigStore.load(activity) else refused()
+        return r?.applied == true   // a rule the table refused or a failed write ends the action that asked for it (R12.2)
+    }
 
     // Scope: "*" = device, else a package. A launch from the panel or a shortcut passes pkg=<package> or pkg=fg.
-    fun usable(p: String?) = p?.takeIf { it.isNotBlank() && it != activity.packageName && !it.contains("launcher") }
+    fun usable(p: String?) = p?.takeIf { it.isNotBlank() && it != activity.packageName && it != homePackage(activity) }   // the home screen exactly (KOReader's package also says launcher)
     var scope by remember {
         val want = launchIntent?.getStringExtra("pkg")
         mutableStateOf(when { want == null || want.isBlank() -> "*"; want == "fg" -> usable(bridgeState(activity)["fg"]) ?: "*"; else -> want })
@@ -308,19 +322,30 @@ fun SettingsScreen(activity: ComponentActivity, launchIntent: Intent?) {
                         "scope" -> { scope = picked; if (page in DEVICE_PAGES) page = null }
                         "cover" -> update(config.copy(coverApp = picked))
                         "power" -> update(config.copy(powerApp = picked))
-                        "dup" -> if (picked.isNotEmpty() && picked != scope) update(config.applyProfile(picked, config.profileOf(scope)).withScopeScroll(picked, sc.scrollPct)
+                        "dup" -> if (picked.isNotEmpty() && picked != scope) run dup@{
+                            // the refresh copied is the profile in force's: under stock the stock rule (a mode the target may have),
+                            // under Experimental the experimental ones (applyProfile and the adaptive goal below); the other profile's untouched.
+                            // One decision for the whole action (exp), checked by both writes; a refused stock edit ends it (R11.2)
+                            val exp = config.refreshExperimental
+                            if (!exp) {
+                                val rule = config.stockApps[scope]?.takeIf { it in StockMode.offered(isSystemPackage(activity, picked)) && picked !in STOCK_MANAGED }
+                                if (!updateStock { c -> c.copy(stockApps = if (rule != null) c.stockApps + (picked to rule) else c.stockApps - picked) }) return@dup
+                            }
+                            update(config.applyProfile(picked, config.profileOf(scope)).withScopeScroll(picked, sc.scrollPct)
                             .copy(btnRules = config.btnRules.filterNot { it.scope == picked } + config.btnRules.filter { it.scope == scope }.map { it.copy(scope = picked) },
-                                adaptiveApps = config.adaptiveApps[scope]?.let { config.adaptiveApps + (picked to it) } ?: (config.adaptiveApps - picked)))
+                                adaptiveApps = if (!exp) config.adaptiveApps   // stock: experimental keys untouched
+                                    else config.adaptiveApps[scope]?.let { config.adaptiveApps + (picked to it) } ?: (config.adaptiveApps - picked)), exp) }
                     }
                     picking = null
                 }
             } else when (p) {
-                null -> HomePage(activity, config, scope, sc, state, ::update, open, { picking = "scope" }, { picking = "dup" })
+                null -> HomePage(activity, config, scope, sc, state, ::update, { c, e -> update(c, e) }, ::updateStock, open, { picking = "scope" }, { picking = "dup" })
                 "appearance" -> AppearancePage(activity, config, scope, sc, ::update, open)
                 "styles" -> StylesPage(config, scope, ::update)
                 "calibration" -> CalibrationFlow(activity, config, scope, ::update)
-                "refresh" -> RefreshPage(activity, config, scope, ::update, open)
-                "cleanup" -> CleanupPage(config, ::update)
+                "refresh" -> RefreshPage(activity, config, scope, state, ::update, ::updateStock, open)
+                "cleanup" -> if (config.refreshExperimental) CleanupPage(config) { c -> if (ConfigStore.inForce(activity)) update(c) else { refused(); page = "refresh" } }   // checked at each write, not only at the poll (R9.9)
+                    else LaunchedEffect(Unit) { page = "refresh" }   // an experimental page: gone when stock is in force (R8.10)
                 "buttons" -> ButtonsPage(activity, config, scope, state, ::update, open)
                 "timing" -> TimingPage(config, ::update)
                 "scroll" -> ScrollPage(config, scope, sc, ::update)
@@ -369,12 +394,21 @@ private fun OwnedNotice() = ValueRow("Display", "Managed by Notes")
 
 // ============================ Home ============================
 @Composable
-private fun HomePage(activity: ComponentActivity, config: Config, scope: String, sc: ScopeSettings, state: Map<String, String>, update: (Config) -> Unit,
-                     open: (String) -> Unit, change: () -> Unit, copyTo: () -> Unit) {
+private fun HomePage(activity: ComponentActivity, config: Config, scope: String, sc: ScopeSettings, state: Map<String, String>, update: (Config) -> Unit, updateAs: (Config, Boolean) -> Unit,
+                     updateStock: ((Config) -> Config) -> Boolean, open: (String) -> Unit, change: () -> Unit, copyTo: () -> Unit) {
     if (scope != "*") {
         NavRow("Change application", "", onClick = change)
         NavRow("Copy to", "Choose app", onClick = copyTo)
-        if (sc.overridden || config.lightApps.containsKey(scope)) NavRow("Use device settings", "Reset") { update(config.resetScope(scope)) }
+        // the reset takes back the profile in force's refresh only: under stock the stock rule, under Experimental the experimental ones
+        val stockNow = !config.refreshExperimental
+        // shown only when the reset in force has something to take back (under stock, Experimental-only overrides stay, R27.1)
+        val resettable = if (stockNow) config.stockApps.containsKey(scope) || config.resetScope(scope, keepRefresh = true) != config
+            else sc.overridden || config.lightApps.containsKey(scope)
+        if (resettable) NavRow("Use device settings", "Reset") {
+            // a refused stock edit ends the reset; the whole save is checked against the profile this page showed (R11.1)
+            if (!stockNow || updateStock { it.copy(stockApps = it.stockApps - scope) })
+                updateAs(ConfigStore.load(activity).resetScope(scope, keepRefresh = stockNow), !stockNow)   // from the file as the stock edit left it (R7.10), checked against the profile pressed under (R12.1)
+        }
     }
     if (state["touch_lock"] == "1") ValueRow("Touch lock", "On")
     // an app's sliders give it a light of its own (2026-11-04: "retain the brightness and warmth by app")
@@ -388,7 +422,7 @@ private fun HomePage(activity: ComponentActivity, config: Config, scope: String,
     if (scope in OWNED_APPS) { Section("Display & controls"); OwnedNotice(); return }
     Section("Display & controls")
     NavRow("Appearance", styleTitle(config.presetOf[scope] ?: "Custom", builtIn = true)) { open("appearance") }
-    NavRow("Refresh", RefreshStyle.title(config, scope)) { open("refresh") }
+    NavRow("Refresh", if (refreshExperimental(config, state)) RefreshStyle.title(config, scope) else stockTitle(activity, config, scope)) { open("refresh") }
     NavRow("Buttons", ButtonSets.current(config, scope)?.title ?: "Custom") { open("buttons") }
     NavRow("Scrolling", "${sc.scrollPct}%") { open("scroll") }
     if (scope != "*") return
@@ -480,8 +514,75 @@ private fun StylesPage(config: Config, scope: String, update: (Config) -> Unit) 
 
 // ============================ Refresh ============================
 @Composable
-private fun RefreshPage(activity: ComponentActivity, config: Config, scope: String, update: (Config) -> Unit, open: (String) -> Unit) {
+private fun RefreshPage(activity: ComponentActivity, config: Config, scope: String, state: Map<String, String>, update: (Config) -> Unit,
+                        updateStock: ((Config) -> Config) -> Boolean, open: (String) -> Unit) {
     if (scope in OWNED_APPS) { OwnedNotice(); return }
+    val experimental = refreshExperimental(config, state)
+    if (!experimental) StockRefresh(activity, config, scope, updateStock) else ExperimentalRefresh(activity, config, scope, update, open)
+    Spacer(Modifier.height(8.dp))
+    if (state["profile_forced"] == "1") ValueRow("Experimental refreshes", if (experimental) "On" else "Off")
+    else SwitchRow(experimental, "Experimental refreshes") { on -> updateStock { it.copy(refreshExperimental = on) } }
+    ActionBox("Clean screen", modifier = Modifier.padding(top = 12.dp)) { Store.touchRefresh(activity) }
+}
+
+/** The profile in force: the file's switch, unless epd.override set it (the bridge says so in its state file). */
+fun refreshExperimental(config: Config, state: Map<String, String>): Boolean =
+    if (state["profile_forced"] == "1") state["profile"] == "experimental" else config.refreshExperimental
+
+/** Preinstalled (part of the system image, updated or not): the class 4.3.1 gives HD by default and no Regal. */
+fun isSystemPackage(ctx: android.content.Context, pkg: String): Boolean = try {
+    (ctx.packageManager.getApplicationInfo(pkg, 0).flags and (android.content.pm.ApplicationInfo.FLAG_SYSTEM or android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+} catch (_: Exception) { false }
+
+/** The app's stock mode: its own rule when it may have it, else its class default. */
+fun stockModeOf(ctx: android.content.Context, config: Config, pkg: String): StockMode {
+    val system = isSystemPackage(ctx, pkg)
+    return config.stockApps[pkg]?.takeIf { it in StockMode.offered(system) } ?: if (system) config.stockSystem else config.stockOther
+}
+
+/** The home screen's package, exactly (never "a package whose name contains launcher": KOReader's is org.koreader.launcher). */
+fun homePackage(ctx: android.content.Context): String? = try {
+    ctx.packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+} catch (_: Exception) { null }
+
+private fun stockTitle(ctx: android.content.Context, config: Config, scope: String): String =
+    if (scope == "*") "${config.stockSystem.title}, ${config.stockOther.title}"
+    else if (scope in STOCK_MANAGED) "App"
+    else stockModeOf(ctx, config, scope).title
+
+/** Apps that schedule their own refresh in both profiles (epdbridge.c owned_pkgs, selfclean_pkgs): no stock mode applies. */
+val STOCK_MANAGED = setOf("com.bookedos.inknotes", "com.bookedos.reader")
+
+// The Go 7's own 4.3.1 modes (2026-12-12), the default: Regal for apps that are not part of the system, HD, Speed.
+@Composable
+private fun StockRefresh(activity: ComponentActivity, config: Config, scope: String, updateStock: ((Config) -> Config) -> Boolean) {
+    Spacer(Modifier.height(8.dp))
+    if (scope == "*") {
+        Section("System apps")
+        Chips(StockMode.offered(true).map { it.key to it.title }, config.stockSystem.key) { k -> StockMode.fromKey(k)?.let { m -> updateStock { it.copy(stockSystem = m) } } }
+        Section("Other apps")
+        Chips(StockMode.offered(false).map { it.key to it.title }, config.stockOther.key) { k -> StockMode.fromKey(k)?.let { m -> updateStock { it.copy(stockOther = m) } } }
+        Spacer(Modifier.height(8.dp))
+        InkSlider("Full refresh every", config.stockGcTaps.toFloat(), 0f..50f, 49, { n -> n.roundToInt().let { if (it == 0) "Off" else if (it == 1) "1 tap" else "$it taps" } },
+            { v -> v.roundToInt().let { n -> if (n != config.stockGcTaps) updateStock { it.copy(stockGcTaps = n) } } })
+        SwitchRow(config.stockDragSpeed, "Speed while dragging") { on -> updateStock { it.copy(stockDragSpeed = on) } }
+    } else if (scope in STOCK_MANAGED) {
+        ValueRow("Refresh", "Managed by the app")
+    } else {
+        val system = remember(scope) { isSystemPackage(activity, scope) }
+        val asDevice = if (system) config.stockSystem else config.stockOther
+        val own = config.stockApps[scope]?.takeIf { it in StockMode.offered(system) }
+        RadioList(listOf(AS_DEVICE_STOCK to "As device (${asDevice.title})") + StockMode.offered(system).map { it.key to it.title }, own?.key ?: AS_DEVICE_STOCK) { k ->
+            val m = StockMode.fromKey(k)
+            updateStock { c -> c.copy(stockApps = if (m == null) c.stockApps - scope else c.stockApps + (scope to m)) }
+        }
+    }
+}
+private const val AS_DEVICE_STOCK = "\u0001device"
+
+// Our own refresh choices, behind "Experimental refreshes": exactly as before 2026-12-12.
+@Composable
+private fun ExperimentalRefresh(activity: ComponentActivity, config: Config, scope: String, update: (Config) -> Unit, open: (String) -> Unit) {
     val cur = RefreshStyle.current(config, scope)
     val choices = if (scope == "*") RefreshStyle.device.map { it.key to it.title }
         else listOf(RefreshStyle.AS_DEVICE to "As device (${RefreshStyle.title(config, "*")})") + RefreshStyle.app.map { it.key to it.title }
@@ -498,7 +599,6 @@ private fun RefreshPage(activity: ComponentActivity, config: Config, scope: Stri
         else update(config.copy(live = true, fullEvery = 0, cleanOnSwitch = 1, idleCleanS = if (idleBefore >= 0) idleBefore else Config().idleCleanS, animate = true))
     }
     NavRow("Refresh cleanup", "Device") { open("cleanup") }
-    ActionBox("Clean screen", modifier = Modifier.padding(top = 12.dp)) { Store.touchRefresh(activity) }
 }
 
 @Composable
@@ -588,7 +688,7 @@ private fun ScrollPage(config: Config, scope: String, sc: ScopeSettings, update:
     if (scope in OWNED_APPS) { OwnedNotice(); return }
     InkSlider("Scroll distance", sc.scrollPct.toFloat(), 20f..100f, 15, { "${((it / 5).roundToInt() * 5)}%" }, { update(config.withScopeScroll(scope, (it / 5).roundToInt() * 5)) })
     if (scope != "*" && config.scrollApps.containsKey(scope)) ActionBox("Use device distance", modifier = Modifier.padding(vertical = 6.dp)) { update(config.copy(scrollApps = config.scrollApps - scope)) }
-    if (scope != "*") {
+    if (scope != "*" && config.refreshExperimental) {   // our own drag treatment: an experimental refresh choice
         Section("Dragging")
         Chips(listOf("live" to "Paint while dragging", "settle" to "Paint when it stops"), if (scope in config.dragSettleApps) "settle" else "live") { v ->
             update(config.copy(dragSettleApps = if (v == "settle") (config.dragSettleApps + scope).distinct() else config.dragSettleApps - scope))
@@ -686,10 +786,14 @@ private fun PenDetailsPage(config: Config, update: (Config) -> Unit, open: (Stri
 // ============================ More settings ============================
 @Composable
 private fun MorePage(activity: ComponentActivity, config: Config, update: (Config) -> Unit, open: (String) -> Unit) {
-    SwitchRow(config.animate, "Show animations") { update(config.copy(animate = it)) }
-    val shadeLive = config.apps.any { it.pkg == "NotificationShade" && it.mode != Mode.QUALITY }
-    SwitchRow(shadeLive, "Live shade sliders") {
-        val others = config.apps.filterNot { it.pkg == "NotificationShade" }; update(config.copy(apps = if (shadeLive) others else others + AppMode("NotificationShade", Mode.FAST)))
+    // both are Experimental-only records (the stock profile pins animation assist off and ignores the shade rule), so they
+    // show only under Experimental and the stock profile never changes them (R26.1)
+    if (config.refreshExperimental) {
+        SwitchRow(config.animate, "Show animations") { update(config.copy(animate = it)) }
+        val shadeLive = config.apps.any { it.pkg == "NotificationShade" && it.mode != Mode.QUALITY }
+        SwitchRow(shadeLive, "Live shade sliders") {
+            val others = config.apps.filterNot { it.pkg == "NotificationShade" }; update(config.copy(apps = if (shadeLive) others else others + AppMode("NotificationShade", Mode.FAST)))
+        }
     }
     NavRow("Edit Quick Panel", "") { activity.startActivity(Intent(activity, QuickPanelEditActivity::class.java)) }
     NavRow("Developer tools", "") { open("dev") }
@@ -700,13 +804,18 @@ private fun MorePage(activity: ComponentActivity, config: Config, update: (Confi
  *  darkness without ink boost, text detection, rooted debugging, the pen's internals and counters, and the Refresh Lab. */
 @Composable
 private fun DevPage(activity: ComponentActivity, config: Config, scope: String, sc: ScopeSettings, penStats: Map<String, String>, engineLog: List<String>, engineProfiles: List<String>, update: (Config) -> Unit) {
+    // the waveform, the adaptive goal and the Refresh Lab are experimental refresh settings: shown with Experimental refreshes on
+    val exp = config.refreshExperimental
+    if (exp) {
     Section("Waveform")
-    Chips((if (scope == "*") Mode.shown else Mode.entries).map { it.key to it.title }, sc.mode.key) { k -> update(config.withScopeMode(scope, Mode.fromKey(k))) }
+    // per app: every mode but Live, which is only ever shown where a file already sets it
+    Chips((if (scope == "*") Mode.shown else Mode.entries.filter { it != Mode.LIVE || sc.mode == Mode.LIVE }).map { it.key to it.title }, sc.mode.key) { k -> update(config.withScopeMode(scope, Mode.fromKey(k))) }
     Section("Adaptive goal")
     val goals = listOf("off" to "Off", "auto" to "Auto", "speed" to "Speed", "balanced" to "Balanced", "quality" to "Quality")
     if (scope == "*") Chips(goals, config.adaptive) { update(config.copy(adaptive = it)) }
     else Chips(listOf("" to "As device") + goals, config.adaptiveApps[scope] ?: "") {
         update(config.copy(adaptiveApps = if (it.isEmpty()) config.adaptiveApps - scope else config.adaptiveApps + (scope to it)))
+    }
     }
     InkSlider("Independent darkness", sc.dark.toFloat(), 0f..100f, 19, { "${it.roundToInt()}%" }, { update(config.withScopeEnh(scope, dark = (it / 5).roundToInt() * 5)) })
     Section("Device")
@@ -716,8 +825,10 @@ private fun DevPage(activity: ComponentActivity, config: Config, scope: String, 
     SwitchRow(config.penWorker, "Strokes on their own thread") { update(config.copy(penWorker = it)) }
     InkSlider("Largest stroke update", config.penTile.toFloat(), 16f..128f, 6, { "${it.roundToInt()} px" }, { update(config.copy(penTile = it.roundToInt())) })
     if (penStats.isNotEmpty()) listOf("Strokes" to "strokes", "Stroke updates" to "ink_updates", "Last update (ms)" to "last_ms", "Slowest update (ms)" to "worst_ms", "Stalls" to "stalls", "Waveform" to "wave").forEach { (n, k) -> PenStat(n, penStats[k] ?: "0") }
-    Section("Refresh Lab")
-    RefreshLab(activity, config, penStats, engineLog, engineProfiles, update)
+    if (exp) {
+        Section("Refresh Lab")
+        RefreshLab(activity, config, penStats, engineLog, engineProfiles, update)
+    }
 }
 
 /**

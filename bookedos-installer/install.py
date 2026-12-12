@@ -41,9 +41,28 @@ def _f(text: str, n: int) -> bytes:
     return text.encode()[:n].ljust(n, b"\0")
 
 
-def answer_code(nonce: bytes, build: str, suffix: str, healthy: bool) -> str:
-    """The 6-digit code BookedOS shows after its first start (HMAC-SHA256 keyed by the nonce)."""
-    d = hmac.new(nonce, b"BKOS-CODE" + _f(build, 64) + _f(suffix, 4) + bytes([1 if healthy else 0]), hashlib.sha256).digest()
+# Why a first start was not well: the numbers BookedOS 1.1.10 and later put in the health byte (updater core Health.code),
+# with the words the person reads. 0 is "not well, reason not said" (images up to 1.1.9) and 1 is well.
+REASONS = {
+    2: "the system had not finished starting",
+    3: "the system process restarted while it was watched",
+    4: "the app starter (zygote) was not running",
+    5: "the screen compositor (surfaceflinger) was not running",
+    6: "the service manager was not running",
+    7: "the display service (epdbridge) was not running",
+    8: "the package manager did not answer",
+    9: "there was no home screen",
+    10: "the home screen was not running",
+    11: "the home screen kept restarting",
+    12: "it was marked not well for a test",
+}
+
+
+def answer_code(nonce: bytes, build: str, suffix: str, healthy) -> str:
+    """The 6-digit code BookedOS shows after its first start (HMAC-SHA256 keyed by the nonce). healthy: True, False, or
+    the health byte itself (1 well, 0 not well, a REASONS number)."""
+    health = healthy if isinstance(healthy, int) and not isinstance(healthy, bool) else (1 if healthy else 0)
+    d = hmac.new(nonce, b"BKOS-CODE" + _f(build, 64) + _f(suffix, 4) + bytes([health]), hashlib.sha256).digest()
     return "%06d" % (int.from_bytes(d[:4], "big") % 1_000_000)
 
 
@@ -62,9 +81,18 @@ def check_code(typed: str, nonce: bytes, build: str, suffix: str):
     t = "".join(ch for ch in typed if ch.isdigit())
     if t == answer_code(nonce, build, suffix, True):
         return "healthy"
-    if t == answer_code(nonce, build, suffix, False):
+    if t in [answer_code(nonce, build, suffix, n) for n in (0, *REASONS)]:
         return "started"
     return None
+
+
+def code_reason(typed: str, nonce: bytes, build: str, suffix: str):
+    """The words for why the start was not well, when the typed code carries a reason (BookedOS 1.1.10 and later); else None."""
+    t = "".join(ch for ch in typed if ch.isdigit())
+    if t in (answer_code(nonce, build, suffix, True), answer_code(nonce, build, suffix, False)):
+        return None                            # the healthy code, or "not well, reason not said": never a reason
+    fits = [words for n, words in REASONS.items() if answer_code(nonce, build, suffix, n) == t]
+    return fits[0] if len(fits) == 1 else None      # two reasons with one code (6 digits): no diagnosis, never a guess
 
 
 def compose_misc(captured: bytes, nonce: bytes, build: str, suffix: str) -> bytes:
@@ -199,5 +227,13 @@ class Writer:
         return True
 
 
-def new_nonce() -> bytes:
-    return os.urandom(16)
+def new_nonce(build: str = None, suffix: str = None) -> bytes:
+    """A fresh challenge. With the build and slot given, never one whose "started well" code is also the code of a
+    start that was not well (six digits: about one challenge in 80,000 would be), so a typed code that proves a
+    healthy start cannot be an unhealthy tablet's code."""
+    while True:
+        n = os.urandom(16)
+        if build is None or suffix is None:
+            return n
+        if answer_code(n, build, suffix, True) not in [answer_code(n, build, suffix, k) for k in (0, *REASONS)]:
+            return n

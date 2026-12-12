@@ -405,7 +405,10 @@ class EinkEventService : AccessibilityService() {
     }
     private fun coverStop() { try { val sm = getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager; sm.unregisterListener(coverListener); sm.unregisterListener(coverBatchListener) } catch (_: Exception) {} }
 
+    private var stockWatch: android.content.BroadcastReceiver? = null
     override fun onServiceConnected() {
+        Thread { StockClassList.write(applicationContext) }.start()   // the stock refresh profile's app classes, every boot
+        if (stockWatch == null) stockWatch = try { StockClassList.watch(this) } catch (_: Exception) { null }
         main.postDelayed(animBoxLater, 1500)   /* setup's welcome page may already be up (first boot) */
         // the switcher's actions row is found by its view id (the Close all pill): ids are reported only when asked
         // window-list changes too, for the notification shade on Android 17 QPR2 (see shadeCheck)
@@ -835,6 +838,7 @@ class EinkEventService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        stockWatch?.let { try { unregisterReceiver(it) } catch (_: Exception) {} }; stockWatch = null
         instance = null
         release()
         super.onDestroy()

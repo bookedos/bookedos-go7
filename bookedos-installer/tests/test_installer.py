@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[1]
@@ -933,6 +934,25 @@ class EndToEnd(unittest.TestCase):
             self.assertIsNone(edl.restart_blocker(scratch, m["active_slot"], clear_command=True))
             self.assertIn("slot the backup ran on", edl.restart_blocker(scratch, "b", clear_command=True))
 
+    def test_recovery_arguments_alone_keep_the_older_restore_from_restarting(self):
+        """Round 3: no command, only arguments for the recovery system (a wipe). A partition restore does not restart
+        onto them; a whole restore clears them first."""
+        for clear in (False, True):
+            with tempfile.TemporaryDirectory() as td:
+                ui = Quiet()
+                env, dev, edl = make(ui)
+                misc = bytearray(dev.content("misc"))
+                misc[:32] = bytes(32)
+                misc[64:84] = b"recovery\n--wipe_data"
+                dev.data["misc"] = bytes(misc)
+                edl.gpt()
+                why = edl.restart_blocker(Path(td) / "probe", None, clear_command=clear)
+                if clear:
+                    self.assertIsNone(why)
+                    self.assertEqual(dev.content("misc")[:2048], bytes(2048))
+                else:
+                    self.assertIn("recovery command is pending", why or "restart allowed")
+
     def test_no_restart_when_the_slot_that_would_start_cannot_be_read(self):
         # an older backup that does not say its slot, and a table whose two slots are both marked or both not
         for both in (True, False):
@@ -1121,6 +1141,38 @@ class AdbIntoEdl(unittest.TestCase):
         e.present = lambda: next(seq, last[0])
         return e, calls
 
+    def test_after_two_android_devices_were_listed_the_one_left_is_not_switched(self):
+        """Round 8: two entries, then the first is unplugged and the other is the only one. It is not sent anywhere."""
+        ui = Quiet()
+        outs = iter(["List of devices attached\nGO7A\tdevice\nGO7B\toffline\n"])
+        e, calls = self.edl(ui, "List of devices attached\nGO7B\tdevice\n", [{"adb": ["2207:0006"]}])
+        first = [True]
+        inner = e.adb_runner
+
+        def runner(args):
+            if args == ["devices"] and first[0]:
+                first[0] = False
+                calls.append(args)
+                return next(outs)
+            return inner(args)
+        e.adb_runner = runner
+        ticks = iter([0, 0, 0.01, 0.02, 0.03, 0.04, 0.05, 9, 9, 9, 9, 9, 9, 9])
+        real, B.time.sleep = B.time.sleep, lambda *_: None
+        try:
+            with mock.patch.object(B.time, "time", side_effect=lambda: next(ticks, 9)):
+                self.assertFalse(e.wait(timeout=1, cable_after=99))
+        finally:
+            B.time.sleep = real
+        self.assertFalse([c for c in calls if "reboot" in c])
+
+    def test_an_allowed_device_beside_an_offline_one_is_never_restarted(self):
+        """Review 2026-12-09: the Go 7 may be the entry adb lists as offline, and the allowed one another reader."""
+        ui = Quiet()
+        e, calls = self.edl(ui, "List of devices attached\nOTHER1\tdevice\nGO7\toffline\n", [{"adb": ["2207:0006"]}])
+        ui.log = lambda *_: None
+        self.assertEqual(e.adb_to_edl(), "many")
+        self.assertFalse([c for c in calls if "reboot" in c])
+
     def test_an_allowed_device_beside_one_still_asking_is_never_restarted(self):
         ui = Quiet()
         e, calls = self.edl(ui, "List of devices attached\nOTHER1\tdevice\nGO7\tunauthorized\n", [{"adb": ["2207:0006"]}])
@@ -1136,6 +1188,33 @@ class AdbIntoEdl(unittest.TestCase):
         inner = e._adb
         e._adb = lambda *a, **k: "error: closed\n" if "reboot" in a else inner(*a, **k)
         self.assertEqual(e.adb_to_edl(), "refused")
+
+    def test_a_device_in_edl_mode_beside_another_android_device_is_not_taken(self):
+        """Round 3: the Go 7 meant is still in Android; another one is already in EDL mode."""
+        ui = Quiet()
+        e, calls = self.edl(ui, "List of devices attached\nABC123\tdevice\n",
+                            [{"adb": ["2207:0006"], "edl": True, "edl_access": True}])
+        real, B.time.sleep = B.time.sleep, lambda *_: None
+        try:
+            self.assertFalse(e.wait(timeout=0.05, cable_after=0))
+        finally:
+            B.time.sleep = real
+        self.assertNotIn("EDL connection detected (", ui.text)      # the steps on screen quote those words; the result has the time
+        self.assertIn("another Android device is connected", ui.text)
+        self.assertFalse([c for c in calls if "reboot" in c])
+
+    def test_after_the_switch_was_sent_a_mixed_bus_is_still_not_taken(self):
+        """Round 4: the tablet that was told to switch is still an Android device on USB, and ANOTHER one shows up in
+        EDL mode."""
+        ui = Quiet()
+        e, calls = self.edl(ui, "List of devices attached\nABC123\tdevice\n",
+                            [{"adb": ["2207:0006"]}, {"adb": ["2207:0006"], "edl": True, "edl_access": True}])
+        real, B.time.sleep = B.time.sleep, lambda *_: None
+        try:
+            self.assertFalse(e.wait(timeout=0.05, cable_after=0))
+        finally:
+            B.time.sleep = real
+        self.assertNotIn("EDL connection detected (", ui.text)
 
     def test_usb_debugging_reaches_edl_without_the_cable(self):
         ui = Quiet()

@@ -12,7 +12,10 @@ the next one of its kind, and for each refusal the tablet must be untouched.
 """
 import shutil
 import sys
+import json
 import tempfile
+import time
+import types
 import unittest
 from pathlib import Path
 
@@ -140,6 +143,42 @@ class HealthyTabletsInstall(Gate):
         ok, rui, _ = self.restore(disk, folder=first)
         self.assertTrue(ok)
         self.assertEqual(disk.differing(stock), [])
+
+    def test_restore_from_another_backup_knows_the_tablet_is_partly_written(self):
+        """Review 2026-12-09: an install stopped while writing leaves its mark in ITS backup's folder. The owner picks an
+        OLDER backup of the same tablet: a Restore that stops early must not restart the tablet. A Restore that
+        finishes leaves the other folder's mark (as 3.17 did), and Install asks for that Restore first."""
+        disk, where = S.stock("_a")
+        before = disk.copy()
+        first = S.Session(disk)
+        older = anyfw.BackupJob(S.Env(), S.Ui(), S.Edl(), self.td / "backups", None, "", 0, 0, "gate",
+                                session_factory=S.connect(first)).run()
+        self.assertTrue(older and (older / "manifest.json").exists())
+        self.unit = first.unit
+        time.sleep(1.1)                                    # backup folders are named to the second
+        got, ui, sess = self.install(disk, where, "_a", lose_after_writes=3)
+        self.assertEqual((got, sess.resets), ("", 0))
+        marked = [p for p in (self.td / "backups").iterdir() if (p / anyfw.Recover.UNFINISHED).exists()]
+        self.assertEqual(len(marked), 1)
+        self.assertNotEqual(marked[0], older)
+        # Restore from the OLDER backup loses the tablet at its first reads: never a restart
+        ok, rui, rs = self.restore(disk, session=S.Session(disk, unit=self.unit, lose_read=(0, 3)), folder=older)
+        self.assertFalse(ok)
+        self.assertEqual(rs.resets, 0, "a partly written tablet was restarted by Restore from another backup")
+        # when it finishes the tablet is whole, and the stopped Install's mark STAYS (as before 3.18): being equal to an
+        # older backup does not prove what that mark stands for, so Install asks for that Restore first
+        ok, rui, rs = self.restore(disk, folder=older)
+        self.assertTrue(ok, "\n".join(rui.lines[-8:]))
+        self.assertEqual(disk.differing(before), [])
+        self.assertIn(marked[0].name, "\n".join(rui.lines))
+        self.assertTrue((marked[0] / anyfw.Recover.UNFINISHED).exists())
+        got, ui, again = self.install(disk, where, "_a")
+        self.assertEqual((got, again.writes, again.resets), ("", 0, 0))
+        ok, rui, rs = self.restore(disk, folder=marked[0])
+        self.assertTrue(ok, "\n".join(rui.lines[-8:]))
+        self.assertFalse([p for p in (self.td / "backups").iterdir() if (p / anyfw.Recover.UNFINISHED).exists()])
+        got, ui, _ = self.install(disk, where, "_a")
+        self.assertEqual(got, "verified", "\n".join(ui.lines[-8:]))
 
     def test_back_up_alone_changes_nothing(self):
         disk, where = S.stock("_a")
@@ -420,6 +459,52 @@ class OnlyWhatIsSafeIsWritten(Gate):
     def test_a_locked_bootloader(self):
         self.refused(*S.stock("_a", unlocked=0), "_a", "bootloader is locked")
 
+    def test_a_locked_bootloader_is_told_what_the_installer_will_not_do(self):
+        ui = self.refused(*S.stock("_a", unlocked=0), "_a", "bootloader is locked")
+        self.assertIn("never unlocks a bootloader", "\n".join(ui.lines))
+
+    def test_an_unlock_without_the_critical_flag_installs(self):
+        """A user's Go 7 (2026-12-09): devinfo 01 00 after its owner's unlock; the install ran and BookedOS started."""
+        disk, where = S.stock("_a")
+        disk.write(where["devinfo"][0], b"ANDROID-BOOT!" + bytes([1, 0, 1]))
+        got, ui, _ = self.install(disk, where, "_a")
+        self.assertEqual(got, "verified")
+        self.assertIn("unlocked yes, critical unlocked no", "\n".join(ui.lines))
+
+    def test_a_half_done_unlock_is_locked(self):
+        disk, where = S.stock("_a")
+        disk.write(where["devinfo"][0], b"ANDROID-BOOT!" + bytes([0, 1, 1]))
+        ui = self.refused(disk, where, "_a", "bootloader is locked")
+        self.assertIn("still locked", "\n".join(ui.lines))
+
+    def test_a_bootloader_that_is_not_boox_s_is_refused_with_the_way_back(self):
+        """2026-12-06, a user's report: another bootloader had been written to unlock the tablet. Never accepted, on
+        either slot's copy that runs; the words name the partition and the owner's own backup."""
+        for suffix in ("_a", "_b"):
+            with self.subTest(suffix):
+                disk, where = S.stock(suffix)
+                self.flip(disk, where["abl" + suffix][0] + 64)
+                ui = self.refused(disk, where, suffix, ["abl" + suffix + " is not the one", "bootloader files on slot " + suffix[1:].upper()])
+                self.assertIn("taken from this tablet and this slot", " | ".join(ui.bads))
+                self.assertIn("does not do that", " | ".join(ui.bads))
+                self.assertIn("abl" + suffix + " is not the one", ui.bads[-1])      # the last word still names the file
+                shutil.rmtree(self.td / "backups", ignore_errors=True)
+
+    def test_the_other_slot_s_bootloader_decides_nothing(self):
+        """The slot that is not running often holds an older release (the report's two slots differed): not a refusal."""
+        disk, where = S.stock("_a")
+        self.flip(disk, where["abl_b"][0] + 64)
+        got, _, _ = self.install(disk, where, "_a")
+        self.assertEqual(got, "verified")
+
+    def test_bytes_after_the_bootloader_image_decide_nothing(self):
+        """The partition is 1 MiB and the image shorter: what lies after the image's end is not compared."""
+        disk, where = S.stock("_a")
+        off, size = where["abl_a"][0], where["abl_a"][1]
+        self.flip(disk, off + size - 16)
+        got, _, _ = self.install(disk, where, "_a")
+        self.assertEqual(got, "verified")
+
     def test_an_unreadable_lock_state_is_not_called_locked(self):
         ui = self.refused(*S.stock("_a", unlocked=7), "_a", "lock state could not be read")
         self.assertNotIn("is locked", " ".join(ui.bads))
@@ -432,10 +517,334 @@ class OnlyWhatIsSafeIsWritten(Gate):
         self.assertNotIn("not one this installer knows", " ".join(ui.bads))
         self.assertNotIn("has not been qualified", ui.bads[-1])
 
-    def test_a_pending_recovery_command(self):
+    def test_a_pending_recovery_command_is_refused_and_not_restarted_into(self):
+        """A restart would run the waiting command (a factory reset, say): refused, untouched, and left for the owner."""
         disk, where = S.stock("_a")
         disk.write(where["misc"][0], b"boot-recovery\0")
-        self.refused(disk, where, "_a", "recovery")
+        before = disk.copy()
+        got, ui, sess = self.install(disk, where, "_a")
+        self.assertEqual(got, "")
+        self.assertEqual((sess.writes, sess.resets), (0, 0))
+        self.assertTrue(disk.same(before))
+        self.assertIn("recovery", " | ".join(ui.bads))
+        text = "\n".join(ui.lines)
+        self.assertIn("NOT restarted", text)
+        self.assertIn("nothing was written to the tablet", text)
+
+    def test_a_locked_tablet_with_a_recovery_command_waiting_is_not_restarted(self):
+        disk, where = S.stock("_a", unlocked=0)
+        disk.write(where["misc"][0], b"boot-recovery\0")
+        got, ui, sess = self.install(disk, where, "_a")
+        self.assertEqual((got, sess.writes, sess.resets), ("", 0, 0), "\n".join(ui.lines[-6:]))
+        self.assertIn("NOT restarted", "\n".join(ui.lines))
+
+    def test_back_up_with_a_recovery_command_waiting_does_not_restart(self):
+        disk, where = S.stock("_a")
+        disk.write(where["misc"][0], b"boot-recovery\0")
+        sess, ui = S.Session(disk), S.Ui()
+        dest = anyfw.BackupJob(S.Env(), ui, S.Edl(), self.td / "backups", None, "", 0, 0, "gate",
+                               session_factory=S.connect(sess)).run()
+        self.assertTrue(dest and (dest / "manifest.json").exists())
+        self.assertEqual((sess.writes, sess.resets), (0, 0))
+        self.assertIn("NOT restarted", "\n".join(ui.lines))
+
+    def test_the_harmless_note_in_misc_still_installs_and_restarts(self):
+        disk, where = S.stock("_a")
+        disk.write(where["misc"][0], b"bootonce-bootloader\0")
+        sess, ui = S.Session(disk), S.Ui()
+        dest = anyfw.BackupJob(S.Env(), ui, S.Edl(), self.td / "backups", None, "", 0, 0, "gate",
+                               session_factory=S.connect(sess)).run()
+        self.assertTrue(dest)
+        self.assertEqual(sess.resets, 1)
+
+    def test_misc_that_changes_after_the_backup_stops_before_any_write(self):
+        """Both checks saw a clean misc; the read the new misc is built from shows a recovery command."""
+        disk, where = S.stock("_a")
+        off = where["misc"][0]
+
+        root = self.td / "backups"
+
+        class Late(S.Session):
+            seen = 0
+
+            def read(self, o, n):
+                data = super().read(o, n)
+                if o == off and root.is_dir() and any((p / "manifest.json").exists() for p in root.iterdir()):
+                    Late.seen += 1          # the backup is complete: this is the read the new misc is built from
+                    data = b"boot-recovery\0" + data[14:]
+                return data
+        img, self.man = self.kit(where, disk.size)
+        sess, ui = Late(disk), S.Ui(code=lambda: "")
+        got = anyfw.Install(S.Env(), ui, S.Edl(), img, self.td / "backups", {KID: DER}, None, "", 0, 0, "gate",
+                            session_factory=S.connect(sess), confirmed=True).run()
+        self.assertEqual((got, sess.writes), ("", 0), "\n".join(ui.lines[-8:]))
+        self.assertGreaterEqual(Late.seen, 1, "the late read never happened: the test proves nothing")
+
+    def test_a_mark_whose_backup_cannot_be_read_still_keeps_the_tablet_from_starting(self):
+        disk, where = S.stock("_a")
+        got, ui, sess = self.install(disk, where, "_a", lose_after_writes=3)
+        self.assertEqual(got, "")
+        marked = [p for p in (self.td / "backups").iterdir() if (p / anyfw.Recover.UNFINISHED).exists()][0]
+        self.assertIn(b"unit: ", (marked / anyfw.Recover.UNFINISHED).read_bytes())
+        (marked / "manifest.json").write_text("{ not json")
+        self.assertEqual(anyfw.outstanding(self.td / "backups", self.unit), marked)
+        (marked / anyfw.Recover.UNFINISHED).write_bytes(anyfw.Recover.NOTE)     # an older kit's mark: no unit line
+        self.assertEqual(anyfw.outstanding(self.td / "backups", self.unit), marked)
+        got, ui, again = self.install(disk, where, "_a")
+        self.assertEqual((got, again.writes, again.resets), ("", 0, 0))
+
+    def test_restore_from_a_backup_on_another_drive_knows_the_kit_s_mark(self):
+        import shutil as sh
+        disk, where = S.stock("_a")
+        before = disk.copy()
+        first = S.Session(disk)
+        older = anyfw.BackupJob(S.Env(), S.Ui(), S.Edl(), self.td / "backups", None, "", 0, 0, "gate",
+                                session_factory=S.connect(first)).run()
+        self.unit = first.unit
+        away = self.td / "elsewhere" / older.name
+        away.parent.mkdir()
+        sh.move(str(older), str(away))
+        got, ui, sess = self.install(disk, where, "_a", lose_after_writes=3)
+        self.assertEqual(got, "")
+
+        def restore(session):
+            ui = S.Ui()
+            return anyfw.Recover(S.Env(), ui, S.Edl(), away, None, "", 0, 0, session_factory=S.connect(session),
+                                 roots=[self.td / "backups"]).run(), ui
+        rs = S.Session(disk, unit=self.unit, lose_read=(0, 3))
+        ok, _ = restore(rs)
+        self.assertFalse(ok)
+        self.assertEqual(rs.resets, 0)
+        ok, rui = restore(S.Session(disk, unit=self.unit))
+        self.assertTrue(ok, "\n".join(rui.lines[-8:]))
+        self.assertEqual(disk.differing(before), [])
+        self.assertIsNotNone(anyfw.outstanding(self.td / "backups", self.unit), "the stopped Install's mark was removed")
+
+    def test_another_tablet_s_restore_never_removes_a_mark_it_cannot_place(self):
+        """Round 3: tablet A is partly written, its mark is an older kit's (no unit line) and its manifest unreadable.
+        Tablet B's finished Restore must leave that mark, and A must still not be restarted."""
+        disk_a, where = S.stock("_a")
+        got, ui, sess = self.install(disk_a, where, "_a", lose_after_writes=3)
+        unit_a = self.unit
+        marked = [p for p in (self.td / "backups").iterdir() if (p / anyfw.Recover.UNFINISHED).exists()][0]
+        (marked / anyfw.Recover.UNFINISHED).write_bytes(anyfw.Recover.NOTE)
+        for shape in ("{ not json", "null", "{}", '{"device_id": 5}', '{"device_id": {"emmc": 7}}', '{"device_id": {"emmc": ""}}'):
+            (marked / "manifest.json").write_text(shape)
+            self.assertEqual(anyfw.outstanding(self.td / "backups", unit_a), marked, shape)
+            self.assertIsNone(anyfw.outstanding(self.td / "backups", unit_a, sure=True), shape)
+        time.sleep(1.1)
+        disk_b, where_b = S.stock("_a", factory=9)
+        sb = S.Session(disk_b, unit="214:9999")
+        dest = anyfw.BackupJob(S.Env(), S.Ui(), S.Edl(), self.td / "backups", None, "", 0, 0, "gate",
+                               session_factory=S.connect(sb)).run()
+        self.assertIsNone(dest, "tablet B was backed up and restarted although a mark could be its own")
+        self.assertEqual(sb.resets, 0)
+        # B's own backup, made elsewhere, restores: the unplaced mark in the kit stays
+        other = self.td / "b" / "backups"
+        sb = S.Session(disk_b, unit="214:9999")
+        dest = anyfw.BackupJob(S.Env(), S.Ui(), S.Edl(), other, None, "", 0, 0, "gate", session_factory=S.connect(sb)).run()
+        self.assertTrue(dest)
+        rb = S.Session(disk_b, unit="214:9999")
+        ok = anyfw.Recover(S.Env(), S.Ui(), S.Edl(), dest, None, "", 0, 0, session_factory=S.connect(rb),
+                           roots=[self.td / "backups"]).run()
+        self.assertTrue((marked / anyfw.Recover.UNFINISHED).exists(), "another tablet's warning was deleted")
+        back = S.Session(disk_a, unit=unit_a)
+        self.assertIsNone(anyfw.BackupJob(S.Env(), S.Ui(), S.Edl(), self.td / "backups", None, "", 0, 0, "gate",
+                                          session_factory=S.connect(back)).run())
+        self.assertEqual(back.resets, 0)
+
+    def test_a_recovery_command_seen_only_on_the_first_read_still_refuses(self):
+        """Round 5: misc shows a command when the tablet connects and never again. Nothing is written or restarted."""
+        disk, where = S.stock("_a")
+        off = where["misc"][0]
+
+        class Once(S.Session):
+            seen = 0
+
+            def read(self, o, n):
+                data = super().read(o, n)
+                if o == off:
+                    Once.seen += 1
+                    if Once.seen == 1:
+                        data = b"boot-recovery\0" + data[14:]
+                return data
+        img, self.man = self.kit(where, disk.size)
+        sess, ui = Once(disk), S.Ui(code=lambda: "")
+        got = anyfw.Install(S.Env(), ui, S.Edl(), img, self.td / "backups", {KID: DER}, None, "", 0, 0, "gate",
+                            session_factory=S.connect(sess), confirmed=True).run()
+        self.assertEqual((got, sess.writes, sess.erases, sess.resets), ("", 0, 0, 0), "\n".join(ui.lines[-8:]))
+        self.assertGreaterEqual(Once.seen, 2)
+
+    def test_a_mark_and_a_manifest_that_name_different_tablets_hold_both(self):
+        disk, where = S.stock("_a")
+        got, ui, sess = self.install(disk, where, "_a", lose_after_writes=3)
+        marked = [p for p in (self.td / "backups").iterdir() if (p / anyfw.Recover.UNFINISHED).exists()][0]
+        (marked / anyfw.Recover.UNFINISHED).write_bytes(anyfw.Recover.NOTE + b"unit: 214:OTHER\n")
+        self.assertEqual(anyfw.outstanding(self.td / "backups", self.unit), marked)       # by the manifest, as in 3.17
+        self.assertEqual(anyfw.outstanding(self.td / "backups", "214:OTHER"), marked)     # by the mark's own line
+        self.assertIsNone(anyfw.outstanding(self.td / "backups", "214:THIRD"))
+
+    def test_a_mark_that_may_not_be_looked_at_raises_instead_of_vanishing(self):
+        import os
+        import sys
+        if sys.platform == "win32" or getattr(os, "geteuid", lambda: 0)() == 0:
+            self.skipTest("needs a folder this user may not search")
+        root = self.td / "locked-backups"
+        child = root / "2026-12-01_000000-go7-whole"
+        child.mkdir(parents=True)
+        (child / anyfw.Recover.UNFINISHED).write_bytes(anyfw.Recover.NOTE)
+        child.chmod(0)
+        try:
+            with self.assertRaises(OSError):
+                anyfw.outstanding(root, "214:1")
+        finally:
+            child.chmod(0o700)
+
+    def test_a_backups_folder_that_cannot_be_listed_holds_the_tablet(self):
+        disk, where = S.stock("_a")
+        from unittest import mock
+        for failure in (PermissionError(13, "denied"), MemoryError(), KeyboardInterrupt(), ValueError("bug")):
+            with mock.patch.object(anyfw, "outstanding", side_effect=failure):
+                got, ui, sess = self.install(disk, where, "_a")
+                self.assertEqual((got, sess.writes, sess.resets), ("", 0, 0), repr(failure) + "\n".join(ui.lines[-6:]))
+                self.assertIn("NOT restarted", "\n".join(ui.lines), repr(failure))
+                bs = S.Session(disk)
+                bui = S.Ui()
+                self.assertIsNone(anyfw.BackupJob(S.Env(), bui, S.Edl(), self.td / "backups", None, "", 0, 0, "gate",
+                                                  session_factory=S.connect(bs)).run(), repr(failure))
+                self.assertEqual(bs.resets, 0, repr(failure))
+                self.assertIn("could not be read", " | ".join(bui.bads), repr(failure))
+
+    def test_two_marked_folders_whose_names_differ_only_in_case_are_both_looked_at(self):
+        """Round 10: on Windows two paths that differ in letter case compare equal, and a folder can still hold both."""
+        import pathlib
+        from unittest import mock
+        root = self.td / "cased"
+        made = []
+        for name, unit in (("Capture", "214:A"), ("capture2", "214:B")):
+            d = root / name
+            d.mkdir(parents=True)
+            (d / "manifest.json").write_text(json.dumps({"device_id": {"emmc": unit}, "created_utc": "2026-12-01"}))
+            (d / anyfw.Recover.UNFINISHED).write_bytes(anyfw.Recover.NOTE)
+            made.append(d)
+
+        class Same(type(root)):                      # every path equals every other, as the worst case of that rule
+            def __eq__(self, other):
+                return True
+
+            def __hash__(self):
+                return 1
+        real = pathlib.Path.iterdir
+        with mock.patch.object(pathlib.Path, "iterdir", lambda self: (Same(x) for x in real(self))):
+            self.assertEqual(anyfw.outstanding(root, "214:A").name, "Capture")
+            self.assertEqual(anyfw.outstanding(root, "214:B").name, "capture2")
+
+    def test_a_second_stop_while_the_tablet_is_being_held_still_does_not_restart_it(self):
+        """Round 9: the scan for marks fails, and the owner presses Ctrl+C again while Back up sends the tablet back to
+        EDL mode. No normal restart."""
+        from unittest import mock
+        disk, where = S.stock("_a")
+        bs, bui = S.Session(disk), S.Ui()
+        with mock.patch.object(anyfw, "outstanding", side_effect=KeyboardInterrupt()), \
+                mock.patch.object(anyfw, "park", side_effect=KeyboardInterrupt()):
+            self.assertIsNone(anyfw.BackupJob(S.Env(), bui, S.Edl(), self.td / "backups", None, "", 0, 0, "gate",
+                                              session_factory=S.connect(bs)).run())
+        self.assertEqual((bs.writes, bs.resets), (0, 0))
+        # round 11: the same when the scan FOUND this tablet's mark and the stop comes while it is being held
+        bs, bui = S.Session(disk), S.Ui()
+        with mock.patch.object(anyfw, "outstanding", return_value=self.td / "backups" / "some-backup"), \
+                mock.patch.object(anyfw, "park", side_effect=KeyboardInterrupt()):
+            self.assertIsNone(anyfw.BackupJob(S.Env(), bui, S.Edl(), self.td / "backups", None, "", 0, 0, "gate",
+                                              session_factory=S.connect(bs)).run())
+        self.assertEqual((bs.writes, bs.resets), (0, 0))
+        self.assertIn("partly written", " | ".join(bui.bads))
+        # and Install, whose own handling parks once more and must not restart either
+        for found in (KeyboardInterrupt(), None):
+            kw = {"side_effect": found} if found else {"return_value": self.td / "backups" / "some-backup"}
+            with mock.patch.object(anyfw, "outstanding", **kw), mock.patch.object(anyfw, "park", side_effect=KeyboardInterrupt()):
+                img, self.man = self.kit(where, disk.size)
+                sess = S.Session(disk)
+                job = anyfw.Install(S.Env(), S.Ui(), S.Edl(), img, self.td / "backups", {KID: DER}, None, "", 0, 0, "gate",
+                                    session_factory=S.connect(sess), confirmed=True)
+                try:
+                    job.run()
+                except KeyboardInterrupt:
+                    pass
+                self.assertEqual((sess.writes, sess.resets), (0, 0))
+
+    def test_a_stop_between_connecting_and_the_look_for_marks_does_not_restart(self):
+        """Round 12: a marked, partly written tablet; Ctrl+C as the installer prints "connected", before it has looked."""
+        disk, where = S.stock("_a")
+        got, ui, sess = self.install(disk, where, "_a", lose_after_writes=3)
+        self.assertEqual(got, "")
+
+        class StopsAtConnected(S.Ui):
+            def ok(self, s):
+                if str(s).startswith("connected"):
+                    raise KeyboardInterrupt
+                S.Ui.say(self, s)
+        img, self.man = self.kit(where, disk.size)
+        s1 = S.Session(disk, unit=self.unit)
+        job = anyfw.Install(S.Env(), StopsAtConnected(), S.Edl(), img, self.td / "backups", {KID: DER}, None, "", 0, 0,
+                            "gate", session_factory=S.connect(s1), confirmed=True)
+        self.assertEqual(job.run(), "")
+        self.assertEqual((s1.writes, s1.resets), (0, 0))
+        s2 = S.Session(disk, unit=self.unit)
+        self.assertIsNone(anyfw.BackupJob(S.Env(), StopsAtConnected(), S.Edl(), self.td / "backups", None, "", 0, 0, "gate",
+                                          session_factory=S.connect(s2)).run())
+        self.assertEqual((s2.writes, s2.resets), (0, 0))
+
+    def test_restore_stopped_on_a_tablet_with_a_waiting_command_does_not_restart_it(self):
+        """Round 3: the tablet equals a backup that holds a waiting factory reset; Restore is stopped while comparing."""
+        disk, where = S.stock("_a")
+        disk.write(where["misc"][0], b"boot-recovery\0")
+        first = S.Session(disk)
+        made = anyfw.BackupJob(S.Env(), S.Ui(), S.Edl(), self.td / "backups", None, "", 0, 0, "gate",
+                               session_factory=S.connect(first)).run()
+        self.unit = first.unit
+
+        class Stops(S.Session):
+            n = 0
+
+            def read(self, o, n):
+                Stops.n += 1
+                if Stops.n == 40:
+                    raise KeyboardInterrupt
+                return super().read(o, n)
+        rs = Stops(disk, unit=self.unit)
+        ok, rui, _ = self.restore(disk, session=rs, folder=made)
+        self.assertFalse(ok)
+        self.assertEqual((rs.writes, rs.resets), (0, 0), "\n".join(rui.lines[-6:]))
+        self.assertIn("NOT restarted", "\n".join(rui.lines))
+
+    def test_a_tablet_whose_misc_cannot_be_read_at_the_end_is_not_restarted(self):
+        self.assertIsNone(anyfw.command_waiting(types.SimpleNamespace(
+            disk=1 << 30, read=lambda o, n: (_ for _ in ()).throw(anyfw.sessmod.SessionError("no answer")))))
+
+    def test_a_lock_state_that_reads_differently_in_the_backup_stops_before_any_write(self):
+        """The first read says unlocked, every later one locked: the backup then holds 'locked', and nothing is written."""
+        disk, where = S.stock("_a")
+        off = where["devinfo"][0]
+
+        class Flips(S.Session):
+            seen = 0
+
+            def read(self, o, n):
+                data = super().read(o, n)
+                if o <= off < o + n:
+                    Flips.seen += 1
+                    if Flips.seen > 1:
+                        data = bytearray(data)
+                        data[off - o + 13] = 0
+                        data = bytes(data)
+                return data
+        img, self.man = self.kit(where, disk.size)
+        sess = Flips(disk)
+        ui = S.Ui(code=lambda: "")
+        got = anyfw.Install(S.Env(), ui, S.Edl(), img, self.td / "backups", {KID: DER}, None, "", 0, 0, "gate",
+                            session_factory=S.connect(sess), confirmed=True).run()
+        self.assertEqual((got, sess.writes), ("", 0), "\n".join(ui.lines[-8:]))
+        self.assertIn("did not read the same twice", " | ".join(ui.bads))
 
     def test_a_tablet_with_another_partition_table(self):
         ref, where = S.stock("_a")

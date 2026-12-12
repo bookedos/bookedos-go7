@@ -84,7 +84,10 @@ data class PageState(
                         lines = listOf("The update${name?.let { " to BookedOS $it" } ?: ""} was interrupted before it finished, so nothing was changed.")
                     } else {
                         heading = "The update was undone"
-                        lines = listOf("The device could not start on BookedOS ${name ?: "the update"}, so it went back to ${installed?.let { "BookedOS $it" } ?: "the version before"}.")
+                        // what the start was missing, when the engine kept it (updater 1.4.6): the words to pass on with a report
+                        val why = ((s?.get("unwell") as? Map<*, *>)?.get("why") as? String)?.takeIf { it.isNotBlank() && rolled["reason"] == "health" }
+                        lines = listOf("The device could not start on BookedOS ${name ?: "the update"}, so it went back to ${installed?.let { "BookedOS $it" } ?: "the version before"}.") +
+                            listOfNotNull(why?.let { "What it found: $it." })
                     }
                     action = MainAction.ACK
                 }

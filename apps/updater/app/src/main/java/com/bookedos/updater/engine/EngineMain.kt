@@ -144,12 +144,12 @@ object EngineMain {
                 val build = engine.version()?.build?.toString() ?: ""
                 val suffix = exec("/system/bin/getprop", "ro.boot.slot_suffix").second
                 val well = healthy()
-                val block = InstallCheck.answer(c, build, suffix, well)
+                val block = InstallCheck.answer(c, build, suffix, if (well) 1 else Health.code(unwell ?: ""))
                 d.seek(InstallCheck.CHALLENGE_AT + InstallCheck.ANSWER_OFFSET); d.write(block); d.fd.sync()
                 val back = ByteArray(InstallCheck.REGION)
                 d.seek(InstallCheck.CHALLENGE_AT); d.readFully(back)
                 val a = InstallCheck.answered(back, c)
-                log("install check: build $build on $suffix (installed ${c.build} on ${c.suffix}), healthy $well, answer ${if (a != null) "written" else "did not read back"}")
+                log("install check: build $build on $suffix (installed ${c.build} on ${c.suffix}), healthy $well${if (well) "" else " (reason ${Health.code(unwell ?: "")})"}, answer ${if (a != null) "written" else "did not read back"}")
                 if (a != null) keepInstallCode(a.code, a.healthy)
             }
         } catch (e: Exception) { log("install check: ${e.message}") }
@@ -158,6 +158,11 @@ object EngineMain {
     private fun keepInstallCode(code: String, healthy: Boolean) {
         try { File(STATE, "install-check.json").writeText(Json.write(mapOf("code" to code, "healthy" to healthy))) } catch (_: Exception) {}
     }
+
+    private fun unwellNote(): Map<String, Any?>? = try {
+        @Suppress("UNCHECKED_CAST")
+        File(STATE, "unwell.json").takeIf { it.isFile }?.let { Json.parse(it.readText()) as? Map<String, Any?> }
+    } catch (_: Exception) { null }
 
     private fun installCheck(): Map<String, Any?>? = try {
         @Suppress("UNCHECKED_CAST")
@@ -264,6 +269,7 @@ object EngineMain {
                 ParcelFileDescriptor.dup(fd).use { Os.setxattr(path(it), "security.selinux", Os.getxattr(path(home), "security.selinux"), 0) }
                 val status = LinkedHashMap(engine.status(handled, error))
                 installCheck()?.let { status["install_check"] = it }
+                unwellNote()?.let { status["unwell"] = it }
                 val bytes = Json.write(status).toByteArray()
                 var at = 0
                 while (at < bytes.size) at += Os.write(fd, bytes, at, bytes.size - at)
@@ -340,7 +346,16 @@ object EngineMain {
         return why == null || verdict(why)
     }
 
-    private fun verdict(why: String): Boolean { log("not well: $why"); return false }
+    /** Why the last health check of this run said no. */
+    private var unwell: String? = null
+
+    /** Kept for the Updates page too: after an update is undone it says what the start was missing. */
+    private fun verdict(why: String): Boolean {
+        log("not well: $why")
+        unwell = why
+        try { File(STATE, "unwell.json").writeText(Json.write(mapOf("why" to why))) } catch (_: Exception) {}
+        return false
+    }
 
     private fun restart() {
         log("restarting")

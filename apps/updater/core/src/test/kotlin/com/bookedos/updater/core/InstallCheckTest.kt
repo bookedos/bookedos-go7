@@ -28,6 +28,19 @@ class InstallCheckTest {
         assertEquals("497357", InstallCheck.code(nonce, "2026120201", "_b", false))
     }
 
+    /** A start that was not well says why: the reason's number in the health byte and in the code (the installer's REASONS). */
+    @Test
+    fun reasonCodesMatchTheInstaller() {
+        val vectors = mapOf(2 to "946248", 3 to "563393", 4 to "737854", 5 to "762776", 6 to "137167", 7 to "155158", 8 to "604286", 9 to "456047", 10 to "595612", 11 to "579133", 12 to "806935")
+        for ((n, code) in vectors) assertEquals(code, InstallCheck.code(nonce, "2026120201", "_b", n))
+        val r = region("2026120201", "_b")
+        val c = InstallCheck.parse(r)!!
+        InstallCheck.answer(c, "2026120201", "_b", 7).copyInto(r, InstallCheck.ANSWER_OFFSET)
+        val a = InstallCheck.answered(r, c)!!
+        assertFalse(a.healthy); assertEquals(vectors[7], a.code)
+        assertEquals(7, r[InstallCheck.ANSWER_OFFSET + 8 + 16 + 64 + 4].toInt())
+    }
+
     @Test
     fun parsesAnswersOnceAndRejectsDamage() {
         val r = region("2026120201", "_b")

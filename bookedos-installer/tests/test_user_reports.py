@@ -202,6 +202,7 @@ class AfterAStop(unittest.TestCase):
         ui, dev = Ui(), Dev(bytearray(1024))
         job = anyfw.Install(None, ui, None, Path("."), Path("."), {}, Path("."), "", 0, 0, "test")
         job.s, job.wrote = dev, wrote
+        job.cleared = True          # the look for an unfinished mark found none
         job._run = mock.Mock(side_effect=error)
         self.assertEqual(job.run(), "")
         return dev, "\n".join(ui.lines)
@@ -215,9 +216,31 @@ class AfterAStop(unittest.TestCase):
 
     def test_an_untouched_tablet_restarts_whatever_the_error(self):
         for e in (OSError(9, "Bad file descriptor"), anyfw.Stop("x"), KeyboardInterrupt(), ValueError("bug")):
-            dev, said = self.installer(False, e)
+            with mock.patch.object(anyfw, "command_waiting", return_value=False):      # misc read, no command waiting
+                dev, said = self.installer(False, e)
             self.assertEqual(dev.resets, 1)
             self.assertIn("nothing was written", said)
+
+    def test_an_untouched_tablet_whose_misc_cannot_be_read_or_holds_a_command_is_not_restarted(self):
+        """3.18: this pretend tablet is 1024 empty bytes, so no partition table and no misc can be read from it."""
+        for waiting in (None, True):
+            with mock.patch.object(anyfw, "command_waiting", return_value=waiting):
+                dev, said = self.installer(False, anyfw.Stop("x"))
+            self.assertEqual(dev.resets, 0)
+            self.assertIn("NOT restarted", said)
+            self.assertIn("nothing was written", said)
+
+    def test_a_tablet_not_yet_cleared_is_never_restarted_whatever_the_error(self):
+        """3.18, review round 12: from connecting until the look for an unfinished mark has ended with none found."""
+        for e in (OSError(9, "Bad file descriptor"), anyfw.Stop("x"), KeyboardInterrupt(), ValueError("bug"), MemoryError()):
+            ui, dev = Ui(), Dev(bytearray(1024))
+            job = anyfw.Install(None, ui, None, Path("."), Path("."), {}, Path("."), "", 0, 0, "test")
+            job.s = dev
+            job._run = mock.Mock(side_effect=e)
+            with mock.patch.object(anyfw, "command_waiting", return_value=False):
+                self.assertEqual(job.run(), "")
+            self.assertEqual(dev.resets, 0, repr(e))
+            self.assertIn("NOT restarted", "\n".join(ui.lines))
 
     def test_a_lost_connection_is_asked_once_to_go_back_to_edl(self):
         dev = Dev(bytearray(16))
@@ -286,9 +309,91 @@ class KnownFirmware(unittest.TestCase):
 
 
 class LockState(unittest.TestCase):
+    # devinfo as three Go 7s reported it (installer logs, the first 20 bytes): a unit that left the factory locked,
+    # the same unit after its owner unlocked it (BK-ATBVGQ, then BK-XPKVN7 which installed and started), and a unit
+    # that left the factory unlocked.
+    FACTORY_LOCKED = bytes.fromhex("414e44524f49442d424f4f542100000100000000")
+    OWNER_UNLOCKED = bytes.fromhex("414e44524f49442d424f4f542101000100000000")
+    FACTORY_UNLOCKED = bytes.fromhex("414e44524f49442d424f4f542101010100000000")
+
+    def test_recorded_lock_states(self):
+        for blob, unlocked, critical in ((self.FACTORY_LOCKED, False, False), (self.OWNER_UNLOCKED, True, False),
+                                         (self.FACTORY_UNLOCKED, True, True)):
+            self.assertIs(bookedos.devinfo_unlocked(blob), unlocked)
+            self.assertIs(bookedos.devinfo_critical(blob), critical)
+        self.assertEqual(bookedos.lock_words(self.OWNER_UNLOCKED), "unlocked yes, critical unlocked no")
+        self.assertEqual(bookedos.lock_words(self.FACTORY_LOCKED), "unlocked no, critical unlocked no")
+
+    def test_critical_alone_never_counts_as_unlocked(self):
+        half = b"ANDROID-BOOT!" + bytes([0, 1, 1]) + bytes(100)
+        self.assertIs(bookedos.devinfo_unlocked(half), False)
+        self.assertIn("still locked", bookedos.lock_words(half))
+        odd = b"ANDROID-BOOT!" + bytes([1, 9]) + bytes(100)
+        self.assertIs(bookedos.devinfo_unlocked(odd), True)
+        self.assertIsNone(bookedos.devinfo_critical(odd))
+        self.assertEqual(bookedos.lock_words(b"nothing like it"), "not readable")
+        self.assertIsNone(bookedos.devinfo_critical(b"short"))
+
     def test_only_a_known_value_is_a_lock_state(self):
         for value, want in ((0, False), (1, True), (2, None), (255, None)):
             self.assertIs(bookedos.devinfo_unlocked(b"ANDROID-BOOT!" + bytes([value]) + bytes(100)), want)
+
+
+
+class APartitionBackupCannotFinishAWholeDeviceWrite(unittest.TestCase):
+    """Review 2026-12-09: a whole-device write stopped halfway; the owner then restores an older backup of some
+    partitions. Its last step must not restart the tablet while the unit's unfinished mark exists."""
+
+    def test_no_restart_while_the_unit_is_marked(self):
+        import anyfw
+        unit = "214:777"
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            marked, old = td / "2026-12-07_000000-go7-whole", td / "2026-11-01-system"
+            marked.mkdir()
+            old.mkdir()
+            anyfw.mark_unfinished(marked, unit)
+            said, touched = [], []
+
+            class Edl:
+                identity = {"emmc": unit}
+
+                def __getattr__(self, name):
+                    touched.append(name)
+                    raise AssertionError("the device was touched: " + name)
+            r = bookedos.Restore.__new__(bookedos.Restore)
+            r.ui = types.SimpleNamespace(bad=said.append, info=said.append, ok=said.append, say=said.append)
+            r.edl, r.root = Edl(), td
+            self.assertFalse(r.restart(old))
+            self.assertEqual(touched, [])
+            self.assertIn("NOT restarted", " ".join(said))
+            self.assertIn(marked.name, " ".join(said))
+
+
+class RecoveryArgumentsAlone(unittest.TestCase):
+    """Review 2026-12-09: misc with no command but with arguments for the recovery system counts as waiting for Install,
+    so what Restore clears must cover it too."""
+
+    def test_cleared_like_a_command(self):
+        import devstate
+        block = bytearray(4096)
+        block[64:64 + 20] = b"recovery\n--wipe_data"
+        block[3000] = 7
+        self.assertIsNotNone(devstate.bcb_verdict(devstate.decode_misc(bytes(block) + bytes(1 << 17)), []))
+        now = bookedos.clear_bcb(bytes(block))
+        self.assertEqual(now[:2048], bytes(2048))
+        self.assertEqual(now[3000], 7)
+
+    def test_bytes_after_the_end_of_empty_arguments_are_nobody_s_command(self):
+        """Round 4: the install check reads the text up to its first NUL. Bytes after it must not make Restore write."""
+        import devstate
+        block = bytearray(4096)
+        block[64 + 100] = 0x41            # after the terminating NUL of an empty recovery text
+        block[832 + 3] = 0x42             # the stage field
+        self.assertIsNone(devstate.bcb_verdict(devstate.decode_misc(bytes(block) + bytes(1 << 17)), []))
+        block[5] = 0x43                   # after the terminating NUL of an empty command
+        self.assertIsNone(devstate.bcb_verdict(devstate.decode_misc(bytes(block) + bytes(1 << 17)), []))
+        self.assertEqual(bookedos.clear_bcb(bytes(block)), bytes(block))
 
 
 if __name__ == "__main__":

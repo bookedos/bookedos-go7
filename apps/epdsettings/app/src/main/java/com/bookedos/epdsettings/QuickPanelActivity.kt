@@ -82,8 +82,9 @@ class QuickPanelActivity : Activity() {
      * take you to the eink settings for the applicable app you have open, or if you are just at device level, it goes to
      * device").
      */
-    private fun front(): String? = bridgeState(this)["fg"]?.takeIf { it.isNotBlank() && it != packageName && !it.contains("launcher") }
-        ?: openedOver.takeIf { bridgeState(this)["fg"].let { fg -> fg == packageName || fg.isNullOrBlank() } }
+    private fun liveFront(): String? = bridgeState(this)["fg"]?.takeIf { it.isNotBlank() && it != packageName && it != homePackage(this) }
+    /** The app every tile acts on: the one the panel opened over (the Refresh row's too), else the app in front (R7.12). */
+    private fun front(): String? = openedOver ?: liveFront()
     private fun label(p: String) = try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(p, 0)).toString() } catch (_: Exception) { p }
     /** Whose light the Brightness and Warmth rows change: the app in front's own if it has one, else the device's. */
     private var lightScope = "*"
@@ -96,7 +97,7 @@ class QuickPanelActivity : Activity() {
         android.widget.Toast.makeText(applicationContext, "Light saved for ${label(app)}", android.widget.Toast.LENGTH_SHORT).show()
     }
     /** Night and Ink boost act on the app in front when it has its own E-Ink settings, else on the device. */
-    private fun target(): String = front()?.takeIf { config.scope(it).overridden } ?: "*"
+    private fun target(): String = front()?.takeIf { config.scope(it).overridden || config.stockApps.containsKey(it) } ?: "*"   // a stock rule makes it an app of its own too (R8.4)
     /* radios take a moment to report; the status row (Do Not Disturb, Bluetooth, location beside the battery) is read again
        once SystemUI has followed, and painted when the bridge's answer lands (sbWatch) */
     private fun ask(cmd: String) {
@@ -151,7 +152,7 @@ class QuickPanelActivity : Activity() {
         PanelItem.NIGHT -> tile(item, R.drawable.ic_qp_invert, { config.scope(target()).invert.let { it to if (it) "On" else "Off" } }) { val t = target(); save(config.withScopeEnh(t, invert = !config.scope(t).invert)) }
         PanelItem.INK -> tile(item, R.drawable.ic_qp_sliders, { (config.scope(target()).enh != "off").let { it to if (it) "On" else "Off" } },
             { startActivity(Intent(this, MainActivity::class.java).putExtra("pkg", target()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)); finish() }) { val t = target(); save(config.withScopeEnh(t, enh = if (config.scope(t).enh != "off") "off" else "text")) }
-        PanelItem.ADJUST -> tile(item, R.drawable.ic_qp_wrench, { false to "" }) { startActivity(Intent(this, QuickAdjustActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); finish() }
+        PanelItem.ADJUST -> tile(item, R.drawable.ic_qp_wrench, { false to "" }) { startActivity(Intent(this, QuickAdjustActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("pkg", overApp ?: "*")); finish() }
         PanelItem.ALERTS -> tile(item, R.drawable.ic_qp_bell, { false to "" }) { EinkEventService.emit(this, "OPEN_SHADE"); finish() }
         PanelItem.DARK -> tile(item, R.drawable.ic_qp_dark, { darkTheme().let { it to if (it) "On" else "Off" } }, { open(Settings.ACTION_DISPLAY_SETTINGS) }) { ask("dark ${if (darkTheme()) 0 else 1}") }
         PanelItem.DND -> tile(item, R.drawable.ic_st_dnd, { dndOn().let { it to if (it) "On" else "Off" } }, { open(ZEN_SETTINGS) }) { ask("dnd ${if (dndOn()) 0 else 1}") }
@@ -197,7 +198,20 @@ class QuickPanelActivity : Activity() {
         parent.addView(row)
     }
 
+    /** The app the panel opened over, for the stock Refresh row (R3.2): the opener's extra (the bridge passes it), kept across
+     *  recreation, else the front app read at onCreate; the home screen's own package when opened from home. */
+    private var overApp: String? = null
+    override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); out.putString("overApp", overApp ?: "") }
+
+    /** The profile the Refresh row was built for (null: no Refresh row): a change while the panel shows rebuilds it (R10.7). */
+    private var builtFor: Boolean? = null
+    private val profileWatch = object : Runnable { override fun run() {
+        val b = builtFor ?: return
+        if (ConfigStore.inForce(this@QuickPanelActivity) != b) recreate() else later.postDelayed(this, 2000)
+    } }
     private fun refreshRow(parent: LinearLayout) {
+        builtFor = ConfigStore.inForce(this)
+        if (!builtFor!!) { stockRefreshRow(parent); return }
         // the device's refresh style, in the same four names as Settings > Refresh (2026-11-14: "keep the new names"):
         // a style sets the waveform and the adaptive goal together, exactly as the Refresh page does
         parent.addView(heading("Refresh"))
@@ -206,10 +220,40 @@ class QuickPanelActivity : Activity() {
             row.addView(TextView(this).apply {
                 text = s.title; textSize = 14f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; tag = s.key; maxLines = 1
                 layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(4), 0, dp(4), 0) }
-                setOnClickListener { save(RefreshStyle.apply(config, "*", s.key)); repaintAll() }
+                setOnClickListener {   // checked again under the lock (save with expect): a profile change at any point rebuilds the panel (R11.7)
+                    val c = RefreshStyle.apply(config, "*", s.key)
+                    if (ConfigStore.inForce(this@QuickPanelActivity) && ConfigStore.save(this@QuickPanelActivity, c, expect = true)) { config = c; repaintAll() } else recreate()
+                }   // the profile changed under the panel: rebuilt for the one in force (R8.11)
             })
         }
         val paint = { val cur = RefreshStyle.current(config, "*"); for (i in 0 until row.childCount) { val b = row.getChildAt(i) as TextView; val on = b.tag == cur; b.background = outline(on, 8); b.setTextColor(if (on) paper else ink) } }
+        paint(); repaints += paint
+        parent.addView(row)
+    }
+
+    /** The stock profile's Refresh row (2026-12-12): the modes 4.3.1 offers the app the panel opened over (Regal only for apps
+     *  that are not part of the system), written for that app, line by line. */
+    private fun stockRefreshRow(parent: LinearLayout) {
+        val app = overApp
+        // over an app that schedules its own refresh no stock mode applies: the row says so and changes nothing
+        if (app != null && app in STOCK_MANAGED) { parent.addView(heading("Refresh · ${label(app)}: managed by the app")); return }
+        parent.addView(heading(if (app == null) "Refresh · Other apps" else "Refresh · ${label(app)}"))
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        StockMode.offered(app != null && isSystemPackage(this, app)).forEach { m ->
+            row.addView(TextView(this).apply {
+                text = m.title; textSize = 14f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; tag = m.key; maxLines = 1
+                layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(4), 0, dp(4), 0) }
+                setOnClickListener {
+                    if (ConfigStore.inForce(this@QuickPanelActivity)) { recreate(); return@setOnClickListener }   // the profile changed under the panel (R8.11, R9.1)
+                    val after = if (app == null) ConfigStore.editStock(this@QuickPanelActivity, false) { c -> c.copy(stockOther = m) }
+                        else ConfigStore.editStock(this@QuickPanelActivity, false) { c -> c.copy(stockApps = c.stockApps + (app to m)) }
+                    if (after == null) { recreate(); return@setOnClickListener }   // stock no longer in force (R11.7)
+                    config = config.copy(stockApps = after.file.stockApps, stockOther = after.file.stockOther, stockSystem = after.file.stockSystem)   // what the file now says (R9.10)
+                    repaintAll()
+                }
+            })
+        }
+        val paint = { val cur = (if (app == null) config.stockOther else stockModeOf(this, config, app)).key; for (i in 0 until row.childCount) { val b = row.getChildAt(i) as TextView; val on = b.tag == cur; b.background = outline(on, 8); b.setTextColor(if (on) paper else ink) } }
         paint(); repaints += paint
         parent.addView(row)
     }
@@ -439,7 +483,12 @@ class QuickPanelActivity : Activity() {
         window.statusBarColor = paper
         Ink.bars(window, this)
         overridePendingTransition(0, 0)
-        config = ConfigStore.load(this); lightScope = shownLightScope(this); openedOver = front()
+        config = ConfigStore.load(this); lightScope = shownLightScope(this)
+        // the app the panel opened over: kept across recreation, else the opener's extra, else the front app if it is not
+        // this app; none (opened from E-Ink Settings itself) is the device. The E-Ink tile and the Refresh row use the same one.
+        overApp = if (savedInstanceState != null) savedInstanceState.getString("overApp")?.takeIf { it.isNotEmpty() }
+            else intent.getStringExtra("pkg")?.takeIf { it.isNotBlank() && it != packageName && it != "*" } ?: bridgeState(this)["fg"]?.takeIf { it.isNotBlank() && it != packageName }
+        openedOver = overApp?.takeIf { it != homePackage(this) }   // over home or from E-Ink Settings: device level
         val m = resources.displayMetrics
         landscape = m.widthPixels > m.heightPixels
         // the window insets replace an inset view's own padding, so they go on a frame and the page's margins inside it
@@ -492,6 +541,7 @@ class QuickPanelActivity : Activity() {
     }
     override fun onResume() {
         super.onResume(); config = ConfigStore.load(this); repaintAll()
+        if (builtFor != null) { if (ConfigStore.inForce(this) != builtFor) { recreate(); return }; later.postDelayed(profileWatch, 2000) }
         // the updater is another process: asked off the main thread, the row painted again only if its line changed
         val app = applicationContext
         Thread { val text = UpdateNotice.ask(app); later.post { if (!isDestroyed) paintNotice(text) } }.start()
@@ -505,7 +555,7 @@ class QuickPanelActivity : Activity() {
             EinkEventService.emit(this, "STATUS_ICONS"); paintStatus()
         }
     }
-    override fun onPause() { super.onPause(); sbWatch?.stopWatching(); sbWatch = null }
+    override fun onPause() { super.onPause(); sbWatch?.stopWatching(); sbWatch = null; later.removeCallbacks(profileWatch) }
     override fun onDestroy() { later.removeCallbacksAndMessages(null); super.onDestroy() }
     override fun onStop() { super.onStop(); if (System.currentTimeMillis() - tileClickAt < 12_000) finish() }
     override fun onBackPressed() { finish() }

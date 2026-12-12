@@ -45,6 +45,19 @@
         <activity android:name=".VolumeActivity" android:exported="true" android:excludeFromRecents="true" android:noHistory="true"
             android:taskAffinity="com.bookedos.epdsettings.overlay" android:launchMode="singleTask"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!-- "Pick a picture from the gallery" (ACTION_PICK): BookedOS has no gallery app, so this hands the request to
+             Android's photo picker; without it Wallpaper & style stopped at "Choose a photo" (2026-12-09). -->
+        <activity android:name=".PickPictureActivity" android:exported="true" android:label="Photos" android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.PICK" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="video/*" />
+                <data android:mimeType="vnd.android.cursor.dir/image" />
+                <data android:mimeType="vnd.android.cursor.dir/video" />
+            </intent-filter>
+        </activity>
         <receiver android:name=".CmdReceiver" android:exported="true">
             <intent-filter><action android:name="com.bookedos.epdsettings.CMD" /></intent-filter>
         </receiver>

@@ -41,9 +41,20 @@ class ChoicesTest {
 
     @Test
     fun styleLandsOnARefreshChoice() {
-        val c = Config(mode = Mode.FAST, adaptive = "auto").applyStyle("*", Profile.presets.first { it.name == "Reading" })
+        val c = Config(mode = Mode.FAST, adaptive = "auto", refreshExperimental = true).applyStyle("*", Profile.presets.first { it.name == "Reading" })
         assertEquals("quality", RefreshStyle.current(c, "*"))
         assertEquals("Reading", c.presetOf["*"])
+    }
+
+    // under the stock refresh profile a style is its appearance only (2026-12-12)
+    @Test
+    fun underStockAStyleLeavesTheRefreshAlone() {
+        val before = Config(mode = Mode.FAST, adaptive = "auto")
+        val c = before.applyStyle("*", Profile.presets.first { it.name == "Reading" })
+        assertEquals(before.mode, c.mode); assertEquals(before.adaptive, c.adaptive); assertEquals(before.stockApps, c.stockApps)
+        assertEquals("Reading", c.presetOf["*"])
+        val app = before.applyProfile("com.example.a", Profile.presets.first { it.name == "Browsing" })   // the side button's Next preset, Copy to
+        assertEquals(before.apps, app.apps); assertEquals("Browsing", app.presetOf["com.example.a"])
     }
 
     @Test

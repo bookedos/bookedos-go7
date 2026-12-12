@@ -20,6 +20,16 @@ class HealthTest {
             { c -> if ("path" in c) packages else homeLine }, { slept.add(it) })
     }
 
+    /** Every reason has its own number, none is 0 (not said) or 1 (well); the installer's REASONS has the same list. */
+    @Test fun everyReasonHasItsNumber() {
+        val reasons = listOf("the system is not up" to 2, "the system process restarted" to 3, "zygote is stopped" to 4, "surfaceflinger is missing" to 5,
+            "servicemanager is restarting" to 6, "epdbridge is missing" to 7, "the package manager does not answer" to 8, "no home screen" to 9,
+            "the home screen is not running" to 10, "the home screen keeps restarting" to 11, "marked not well for a test" to 12)
+        for ((words, n) in reasons) assertEquals(words, n, Health.code(words))
+        assertEquals(0, Health.code("something new"))
+        for (s in Health.SERVICES) assert(Health.code("$s is stopped") in 4..7) { s }
+    }
+
     @Test fun aGoodStartIsKeptAfterOneWait() { val d = Device(); assertNull(d.health().problem()); assertEquals(listOf(30_000L), d.slept) }
 
     @Test fun notUpOrRestartedIsNotWell() {

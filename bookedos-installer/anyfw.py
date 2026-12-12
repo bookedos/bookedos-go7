@@ -23,6 +23,7 @@ import assemble
 import capture as capmod
 import diag
 import devprofile
+import devstate
 import gptcheck
 import install
 import lpmeta
@@ -100,11 +101,11 @@ def first_start(ui, probe, nonce: bytes, build: str, suffix: str, wait=BOOT_WAIT
             seen = probe()
             if seen.get("adb"):
                 up = True
-                ui.ok(f"BookedOS answers over USB ({int(clock() - t0)} s)")
+                ui.ok(f"an Android device answers over USB ({int(clock() - t0)} s)")
                 break
             if seen.get("dump"):
-                ui.bad("the tablet stopped while starting (it shows up in dump mode)")
-                return "not observed"
+                ui.bad("a device in dump mode is on USB: if it is this tablet, it stopped while starting")
+                break
             sleep(3)
     except KeyboardInterrupt:
         ui.say("")
@@ -125,7 +126,9 @@ def first_start(ui, probe, nonce: bytes, build: str, suffix: str, wait=BOOT_WAIT
             ui.ok("the code proves BookedOS started well on this tablet")
             return "verified"
         if got == "started":
-            ui.bad("the code says BookedOS started but its own health check failed")
+            why = install.code_reason(typed, nonce, build, suffix)
+            ui.bad("the code says BookedOS started but its own health check failed" + (f": {why}" if why else ""))
+            ui.info("If the tablet shows BookedOS and works, it can be used as it is; sending this log helps find the cause.")
             return "started"
         ui.bad("that code does not match; check it and type it again")
     ui.warn("the first start was not confirmed")
@@ -159,24 +162,92 @@ def explain(ui, e: Exception):
         ui.log("".join(traceback.format_exception(type(e), e, e.__traceback__)))
 
 
-def outstanding(backups_root: Path, unit: str):
+HARMLESS = ("bootonce-bootloader",)     # what the profile calls harmless in misc, for the jobs that load no profile
+
+
+def mark_unfinished(folder: Path, unit: str):
+    """The mark that says this unit is partly written, in its backup's folder as before. It names the unit itself
+    (3.18); the manifest beside it still counts as well."""
+    p = Path(folder) / Recover.UNFINISHED
+    if not p.exists():
+        txlog.publish(p, Recover.NOTE + (f"unit: {unit}\n".encode() if unit else b""))
+
+
+def outstanding(backups_root, unit: str, sure: bool = False):
     """The backup folder that says this unit is partly written (an install or a restore stopped before it finished), or
     None. While it exists no menu choice may restart the tablet: until 3.14, choosing Install or Back up again on such
-    a tablet ended with a normal restart of a system that cannot start."""
-    root = Path(backups_root)
-    if not unit or not root.is_dir():
-        return None
-    found = []
-    for p in root.iterdir():
-        if not (p / Recover.UNFINISHED).exists():
+    a tablet ended with a normal restart of a system that cannot start. backups_root: one folder of backups or several.
+    A mark whose unit cannot be told (no unit line, manifest unreadable or without one) counts for every unit: never
+    a restart on doubt. sure=True leaves those out: only marks known to be this unit's (for removing them)."""
+    roots = [backups_root] if isinstance(backups_root, (str, Path)) else list(backups_root)
+    found = outstanding_all(roots, unit, sure)
+    return found[-1] if found else None
+
+
+def outstanding_all(roots, unit: str, sure: bool = False) -> list:
+    """Every such folder, oldest first. A mark counts for the unit when its own unit line OR the manifest beside it
+    names the unit (3.17 went by the manifest alone and must not be undone by a damaged or copied mark, review round
+    5), and, unless sure, when neither names any unit. A mark that exists but may not be looked at raises OSError: the
+    caller holds the tablet."""
+    if not unit:
+        return []
+    found, seen = [], set()
+    for root in roots:
+        root = Path(root)
+        if not root.is_dir():
             continue
-        try:
-            m = json.loads((p / "manifest.json").read_text())
-        except (OSError, ValueError):
-            continue
-        if ((m.get("device_id") or {}).get("emmc") or "") == unit:
-            found.append((m.get("created_utc", ""), p))
-    return max(found)[1] if found else None
+        for p in root.iterdir():
+            mark = p / Recover.UNFINISHED
+            if str(p) in seen:                   # by the exact name: Path equality ignores letter case on Windows, where
+                continue                         # a folder may still hold "Capture" and "capture" (review round 10)
+            try:
+                mark.stat()                      # not exists(): that answers False when the folder may not be searched
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            seen.add(str(p))
+            names, made = set(), ""
+            try:                                 # the manifest first, as 3.17 read it: nothing new comes before it
+                m = json.loads((p / "manifest.json").read_text())
+                if isinstance(m, dict):
+                    made = str(m.get("created_utc", ""))
+                    dev = m.get("device_id")
+                    named = dev.get("emmc") if isinstance(dev, dict) else None
+                    if isinstance(named, str) and named.strip():
+                        names.add(named.strip())
+            except (OSError, ValueError):
+                pass
+            if unit not in names:
+                # a mark that is there and cannot be read is not passed over: OSError goes to the caller, who holds
+                with open(mark, "rb") as fh:
+                    head = fh.read(4096)             # the mark is a few lines; a huge file under its name is not read whole
+                for line in head.decode("utf-8", "replace").splitlines():
+                    if line.startswith("unit: ") and line[6:].strip():
+                        names.add(line[6:].strip())
+            if unit in names or (not names and not sure):
+                found.append((made, str(p), p))
+    return [p for _, _, p in sorted(found)]
+
+
+def command_waiting(s, harmless=HARMLESS):
+    """True when a command for the recovery system waits in misc (a factory reset, say): a normal restart would run it.
+    False when misc was read and holds none. None when it could not be read: the caller does not restart on doubt."""
+    try:
+        gpt = gptcheck.read_gpt(s.read, s.disk)
+        e = gpt["by_name"]["misc"]
+        return bool(devstate.bcb_verdict(devstate.decode_misc(s.read(e["offset"], e["size"])), list(harmless)))
+    except (sessmod.SessionLost, sessmod.SessionError, gptcheck.GptError, devstate.StateError, KeyError, OSError):
+        return None           # only what a tablet that cannot be read raises: a mistake in this code must not hide here
+
+
+def not_restarted(ui, waiting):
+    """waiting: True (a command was read in misc) or None (misc could not be read, so none can be ruled out)."""
+    if waiting:
+        ui.warn("The tablet was NOT restarted: a command for its recovery system is waiting on it (a factory reset,")
+        ui.warn("for example) and runs at its next start. It was there before this installer; nothing was changed.")
+    else:
+        ui.warn("The tablet was NOT restarted: its storage could not be read to rule out a waiting recovery command")
+        ui.warn("(a factory reset, for example), which would run at its next start. Nothing was changed.")
+    ui.info("To start the tablet anyway, hold its POWER button about 20 seconds.")
 
 
 def after_a_lost_connection(ui, folder_name: str = ""):
@@ -203,6 +274,20 @@ def note_loss(ui, env, s, opened, e):
         ui.log(f"connection lost {mins}, after {getattr(s, 'ops', '?')} commands; on USB now: {env.usb_probe()}")
     except Exception:  # noqa: BLE001 evidence only
         pass
+
+
+def hold(job):
+    """Send the job's tablet back to EDL mode with the connection taken out of the job FIRST, so that nothing after
+    this, and no stop inside it, can end in a restart."""
+    s_, job.s = job.s, None
+    try:
+        return park(s_)
+    except BaseException:  # noqa: BLE001 a stop while parking: the connection is dropped, not reset
+        try:
+            s_.close()
+        except Exception:  # noqa: BLE001
+            pass
+        return False
 
 
 def park(s) -> bool:
@@ -235,6 +320,11 @@ class Install:
         self.opened = None         # when this run's connection opened
         self.done = False          # BookedOS is complete on it
         self.checking = False      # the writes are finished and read back; only the final check is left
+        self.harmless = HARMLESS   # what may wait in misc without harm; the profile's own list once it is loaded
+        self.saw_command = False   # a waiting recovery command was read in this run
+        self.held = False          # it could not be told whether the tablet is partly written: no restart
+        self.cleared = False       # the look for this unit's unfinished mark ended and found none. Until then the
+        #                            tablet is never restarted by this job, whatever stops it and wherever (round 12)
 
     # ------------------------------------------------------------------ the session
     def _count(self):
@@ -256,7 +346,27 @@ class Install:
     def _end(self, restart: bool):
         if self.s is None:
             return
-        if restart and not self.s.lost:
+        if restart and not self.cleared and not self.done:
+            s_, self.s = self.s, None      # first: nothing after this can restart it
+            self.ui.bad("The tablet was NOT restarted: this run stopped before it was known whether the tablet is partly")
+            self.ui.bad("written. Start again.")
+            try:
+                park(s_)
+            except BaseException:  # noqa: BLE001 a stop while parking: the connection is dropped, not reset
+                try:
+                    s_.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            return
+        waiting = False if (self.done or self.s.lost or not restart) else command_waiting(self.s, self.harmless)
+        if waiting is False and self.saw_command and not self.done:
+            waiting = True          # seen earlier in this run: one later read that says otherwise does not undo it
+        if waiting is not False:
+            # 3.18 (review 2026-12-09): every stop on an untouched tablet used to end in a normal restart, which runs
+            # a waiting command. Here for Install, for a locked tablet and for Back up alike.
+            not_restarted(self.ui, waiting)
+            self.s.close()
+        elif restart and not self.s.lost:
             self.ui.info("restarting the tablet" + ("" if self.wrote or self.done else " (nothing was written)"))
             self.s.reset()
         else:
@@ -279,14 +389,17 @@ class Install:
             explain(ui, e)
             note_loss(ui, self.env, self.s, self.opened, e)
         if self.wrote:
-            park(self.s)
-            self.s = None
+            hold(self)
             if self.checking:
                 ui.bad("BookedOS was written and every write was read back, but the final check did not finish, so the")
                 ui.bad("tablet is kept from starting. It counts as partly written until a check passes.")
             ui.bad("The tablet is partly written and cannot start like this. Choose Restore a backup (menu) and pick the")
             ui.bad("backup " + (self.left.name if self.left else "this installer just made") + ": it puts everything back.")
             after_a_lost_connection(ui, self.left.name if self.left else "")
+        elif self.held:
+            hold(self)
+            ui.bad("The tablet was NOT restarted and nothing was written: the backups folder was not read to the end, so it")
+            ui.bad("is not known whether this tablet is partly written. Start again.")
         else:
             ui.info("BookedOS is written and complete" if self.done else "nothing was written to the tablet")
             self._end(restart=True)
@@ -338,11 +451,21 @@ class Install:
         self.s = self._open()
         self.opened = time.time()
         ui.ok(f"connected (unit {diag.scrub(self.s.unit)})")
-        left = outstanding(self.backups_root, self.s.unit)
+        try:
+            left = outstanding(self.backups_root, self.s.unit)      # before any read of the tablet, as in 3.17
+        except OSError as e:
+            self.held = True
+            raise Stop(f"the backups folder {self.backups_root} could not be read ({e}), so it cannot be told whether this "
+                       "tablet is partly written")
+        except BaseException:
+            self.held = True      # a stop or any failure while looking: it is not known that the tablet is whole, so it
+            raise                 # is not restarted (review rounds 7 and 8)
         if left is not None:
             self.wrote, self.left = True, left      # it must not start, whatever happens from here on
             raise Stop(f"this tablet is partly written: an install or a restore stopped before it finished (backup {left.name})")
+        self.cleared = True       # only here: the look ended and this unit has no unfinished mark
         prof = _profile(self.image_dir, self.keys, self.maintainer_keys, self.s.unit)
+        self.harmless = tuple(prof.get("misc_harmless", [])) or HARMLESS
         if prof.get("_maintainer"):
             ui.warn("using a maintainer profile bound to this tablet (qualification run)")
         if prof.get("payload") != man["payload_id"]:
@@ -355,18 +478,23 @@ class Install:
         dv = gpt["by_name"].get("devinfo")
         blob = self.s.read(dv["offset"], 4096) if dv else b""
         unlocked = devinfo_unlocked(blob)
-        ui.log(f"lock state: devinfo starts with {blob[:20].hex()}")
+        ui.log(f"lock state: devinfo starts with {blob[:20].hex()} ({lock_words(blob)})")
         if unlocked is None:       # not the same thing as locked: the log must say which (2026-12-03, a user's report)
             raise Stop("this tablet's bootloader lock state could not be read (devinfo starts with "
                        f"{blob[:16].hex() or 'nothing'}); nothing was changed")
         if not unlocked:
+            for line in locked_help():
+                ui.info(line)
             raise Stop("this tablet's bootloader is locked: BookedOS cannot be installed on it")
         ui.ok("bootloader unlocked")
 
         # admission, zero writes unless all pass
         payload_id = man["payload_id"]
         ui.info("checking the firmware (signatures, slots, update state) ...")
-        a = admit.run(self.s.read, disk, prof, payload_id, progress=lambda m: ui.info(m))
+        def saw(what, value):       # told at once, so a stop inside the check does not lose it (review rounds 4 to 6)
+            if what == "pending_command" and value:
+                self.saw_command = True
+        a = admit.run(self.s.read, disk, prof, payload_id, progress=lambda m: ui.info(m), note=saw)
         report = self.backups_root.parent / "logs" / f"firmware-identity-{time.strftime('%Y%m%d-%H%M%S')}.json"
         saved = False
         try:
@@ -376,6 +504,7 @@ class Install:
             saved = True
         except OSError:
             pass
+        self.saw_command = self.saw_command or bool(a.facts.get("pending_command"))
         if not a.admitted:
             # the reason itself is the last word: until 3.10 every stop here ended with "firmware not known", also for a
             # waiting update or an unreadable partition, and named a report file even when it could not be saved
@@ -405,6 +534,16 @@ class Install:
         b = admit.run(cap.read, disk, prof, payload_id)
         if b.components != a.components or not b.admitted:
             raise Stop("the backup does not show the same firmware as the live tablet; nothing was written")
+        # devinfo is this unit's own, so it is in no release's identity: the lock state is compared by itself. One read
+        # saying unlocked and the copy saying otherwise must stop here, before the first write (review 2026-12-09).
+        if b.hashes != a.hashes:
+            differ = sorted(n for n in set(a.hashes) | set(b.hashes) if a.hashes.get(n) != b.hashes.get(n))
+            ui.log("read differently live and in the backup: " + ", ".join(differ))
+            raise Stop("the tablet did not read the same twice (" + ", ".join(differ[:4]) + "); nothing was written")
+        kept = cap.read(dv["offset"], 4096)
+        if kept != blob or devinfo_unlocked(kept) is not True:
+            ui.log(f"lock state in the backup: devinfo starts with {kept[:20].hex()} ({lock_words(kept)})")
+            raise Stop("the bootloader's lock state did not read the same twice (at the start and in the backup); nothing was written")
 
         # assembly on this computer
         suffix, slot = a.suffix, {"_a": 0, "_b": 1}[a.suffix]
@@ -431,14 +570,23 @@ class Install:
 
         # the writes
         misc_e = gpt["by_name"]["misc"]
-        nonce = install.new_nonce()
-        misc_new = install.compose_misc(self.s.read(misc_e["offset"], misc_e["size"]), nonce, man["build"], suffix)
+        nonce = install.new_nonce(man["build"], suffix)
+        misc_now = self.s.read(misc_e["offset"], misc_e["size"])
+        if misc_now != cap.read(misc_e["offset"], misc_e["size"]):
+            try:        # a read that showed a waiting command is kept, so the stop below does not end in a restart
+                if devstate.bcb_verdict(devstate.decode_misc(misc_now), list(self.harmless)):
+                    self.saw_command = True
+            except devstate.StateError:
+                self.saw_command = True
+            # what is written to misc is built from this read: it must be the one that was checked (review 2026-12-09)
+            raise Stop("misc did not read the same as in the backup; nothing was written")
+        misc_new = install.compose_misc(misc_now, nonce, man["build"], suffix)
         protected = {n: h for n, h in a.hashes.items() if n not in WRITTEN + (f"vbmeta{suffix}",)}
         log = txlog.Log(dest / f"install-{time.strftime('%Y%m%d-%H%M%S')}.log")
         txlog.publish(dest / "install-plan.json", json.dumps({"payload": payload_id, "build": man["build"], "suffix": suffix,
                                                                "expected": expected, "nonce": nonce.hex()}, indent=1).encode())
         w = install.Writer(self.s, gpt, plan, log, suffix)
-        txlog.publish(dest / Recover.UNFINISHED, Recover.NOTE)      # until the install is verified: Restore is the way back
+        mark_unfinished(dest, self.s.unit)                 # until the install is verified: Restore is the way back
         self.wrote = True
         ui.info("writing BookedOS (every write is read back) ...")
         w.write_super(progress=lambda n: ui.progress(f"written: {n}"))
@@ -485,13 +633,33 @@ class BackupJob:
         try:
             inst.s = inst._open()
             ui.ok(f"connected (unit {diag.scrub(inst.s.unit)})")
-            left = outstanding(self.backups_root, inst.s.unit)
+            try:
+                left = outstanding(self.backups_root, inst.s.unit)
+            except BaseException as e:  # noqa: BLE001 any failure while looking: not known to be whole, so no restart
+                s_, inst.s = inst.s, None      # first: whatever interrupts from here on, no later step can restart it
+                try:
+                    park(s_)
+                except BaseException:  # noqa: BLE001 a second stop while parking: the connection is dropped, not reset
+                    try:
+                        s_.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                ui.bad(f"the backups folder {self.backups_root} could not be read ({str(e) or type(e).__name__}), so it cannot be told whether this")
+                ui.bad("tablet is partly written. It was not backed up and not restarted.")
+                return None
             if left is not None:
-                park(inst.s)
-                inst.s = None
+                s_, inst.s = inst.s, None      # first, as below: no later step of this job can restart it (round 11)
+                try:
+                    park(s_)
+                except BaseException:  # noqa: BLE001 a stop while parking: the connection is dropped, not reset
+                    try:
+                        s_.close()
+                    except Exception:  # noqa: BLE001
+                        pass
                 ui.bad(f"this tablet is partly written: an install or a restore stopped before it finished (backup {left.name}).")
                 ui.bad("It was not backed up and not restarted. Choose Restore a backup and pick that backup.")
                 return None
+            inst.cleared = True       # only here: the look ended and this unit has no unfinished mark
             disk = inst.s.disk
             if not disk:
                 raise Stop("the tablet did not report its storage size")
@@ -526,8 +694,13 @@ class Recover:
     UNFINISHED = "restore-unfinished.txt"       # in the backup's folder while the tablet is partly written (by Install or Restore)
     NOTE = b"The tablet is partly written. Choose Restore a backup and pick this one to put everything back.\n"
 
-    def __init__(self, env, ui, edl, folder: Path, site: Path, loader_sha: str, vid: int, pid: int, session_factory=None):
+    def __init__(self, env, ui, edl, folder: Path, site: Path, loader_sha: str, vid: int, pid: int, session_factory=None,
+                 roots=()):
         self.env, self.ui, self.edl, self.folder = env, ui, edl, Path(folder)
+        # every place this unit's unfinished mark can be: beside the chosen backup, and the kit's own backups when the
+        # chosen one is somewhere else (another drive)
+        self.saw_command = False
+        self.roots, self.unit = [Path(folder).parent] + [Path(r) for r in roots if Path(r) != Path(folder).parent], ""
         self.site, self.loader_sha, self.vid, self.pid = site, loader_sha, vid, pid
         self.session_factory = session_factory
 
@@ -551,8 +724,7 @@ class Recover:
             data = cap.read(off + pos, k)
             if s.read(off + pos, k) != data:
                 log.add(op=f"{name}@{pos}", phase="intent", length=k, sha256=hashlib.sha256(data).hexdigest())
-                if not (self.folder / self.UNFINISHED).exists():
-                    txlog.publish(self.folder / self.UNFINISHED, self.NOTE)
+                mark_unfinished(self.folder, self.unit)
                 self.wrote = True
                 s.program(off + pos, data)
                 if s.read(off + pos, k) != data:
@@ -592,7 +764,12 @@ class Recover:
             return False
         if not self.edl.wait():
             return False
-        self.wrote = (self.folder / self.UNFINISHED).exists()        # an earlier run stopped halfway
+        # an earlier run stopped halfway: its mark may be in ANOTHER backup's folder of this unit (review 2026-12-09:
+        # picking an older backup and cancelling restarted a partly written tablet)
+        self.unit = unit
+        self.other = outstanding(self.roots, unit)
+        self.wrote = (self.folder / self.UNFINISHED).exists() or self.other is not None
+
         self.at = ""
         inst = Install(self.env, ui, self.edl, self.folder, self.folder, {}, self.site, self.loader_sha, self.vid, self.pid,
                        "", session_factory=self.session_factory)
@@ -620,7 +797,7 @@ class Recover:
             log.close()
             ui.ok("the tablet equals the backup" + (f" ({others} other parts put back)" if others else ""))
             self.at = "misc"
-            self.no_pending_command(s, live)
+            self.no_pending_command(s, live, cap)
         except KeyboardInterrupt:
             ui.say("")
             ui.bad("stopped")
@@ -633,14 +810,27 @@ class Recover:
             if isinstance(e, sessmod.SessionLost):
                 after_a_lost_connection(ui, self.folder.name)
             return False
-        txlog.remove(self.folder / self.UNFINISHED)
+        # The tablet equals this backup now. Only this backup's own mark is removed, and the kit's note about it, as
+        # before 3.18. A mark in ANOTHER backup's folder stays: equal to this backup does not prove the tablet is the one
+        # that folder's stopped job would give back (review round 4), so Install and Back up go on asking for that Restore.
+        try:
+            if (self.folder / self.UNFINISHED).exists():
+                txlog.remove(self.folder / self.UNFINISHED)          # the chosen backup's own mark, as before 3.18
+        except OSError as e:
+            # the tablet is whole all the same; only the stale note is left (a read-only drive, say)
+            ui.warn(f"could not remove {self.folder / self.UNFINISHED} ({e}). The tablet is restored; delete that file by hand,")
+            ui.warn("or Install and Back up will still take this tablet for partly written.")
+        still = outstanding(self.roots, unit)
+        if still is not None:
+            ui.warn(f"Another backup's folder still says a job on this tablet did not finish: {still.name}.")
+            ui.warn("Install and Back up will ask for Restore from that backup first.")
         if s.reset():
             ui.ok("restarting the tablet")
         else:
             ui.info("if the tablet does not restart by itself, hold its POWER button about 20 seconds")
         return True
 
-    def no_pending_command(self, s, live: dict):
+    def no_pending_command(self, s, live: dict, cap=None):
         """A command for the recovery system that was waiting when the backup was made (a factory reset, say) would run at
         the restart and wipe what was just restored: it is cleared, the rest of misc stays as backed up."""
         import bookedos
@@ -648,12 +838,15 @@ class Recover:
             return
         off = live["misc"][0]
         was = s.read(off, 4096)
+        if cap is not None and was != cap.read(off, 4096):
+            # just compared equal to the backup: a read that now differs decides nothing, and nothing restarts on it
+            self.wrote = True
+            raise Stop("misc did not read the same twice")
         now = bookedos.clear_bcb(was)
         if now != was:
             # a write like any other: recorded before it is sent, so a stop here leaves a tablet that Restore finishes
             # and that is never restarted with the command still in place
-            if not (self.folder / self.UNFINISHED).exists():
-                txlog.publish(self.folder / self.UNFINISHED, self.NOTE)
+            mark_unfinished(self.folder, self.unit)
             self.wrote = True
             s.program(off, now)
             if s.read(off, 4096) != now:
@@ -684,7 +877,11 @@ class Recover:
         into EDL mode, where the next Restore finds it: a half-written tablet must not start, and a running loader is
         never taken over."""
         if not self.wrote:
-            if s.lost or not s.reset():
+            waiting = False if s.lost else (True if self.saw_command else command_waiting(s))
+            if waiting is not False:        # the tablet may equal a backup that holds a waiting factory reset (round 3)
+                not_restarted(self.ui, waiting)
+                s.close()
+            elif s.lost or not s.reset():
                 s.close()
                 self.ui.info("nothing was written. If the tablet does not restart by itself, hold its POWER button about 20 seconds")
             return
@@ -704,6 +901,16 @@ class Recover:
 def devinfo_unlocked(blob: bytes):
     import bookedos
     return bookedos.devinfo_unlocked(blob)
+
+
+def lock_words(blob: bytes) -> str:
+    import bookedos
+    return bookedos.lock_words(blob)
+
+
+def locked_help():
+    import bookedos
+    return bookedos.LOCKED_HELP
 
 
 SMALLEST = 3 << 30           # no Go 7 backup fits in less (the smallest seen is 3.6 GB); what a device really needs is

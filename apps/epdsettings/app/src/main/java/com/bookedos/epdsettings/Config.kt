@@ -38,7 +38,10 @@ enum class Mode(val key: String, val title: String, val blurb: String, val hidde
     /* 2026-10-17: the reading apps' treatment, BookedReader's by default and any other reader's by choice (epdbridge.c
        MODE_READING): full greys only, nothing drawn while a page moves, a full clean every 10 pages for an app that
        does not clean itself. Per-app only, as Web browser. */
-    READING("reading", "Reading", "Full greys only, nothing drawn while a page moves, a full clean every 10 pages.", hidden = true);
+    READING("reading", "Reading", "Full greys only, nothing drawn while a page moves, a full clean every 10 pages.", hidden = true),
+    /* the bridge's camera-finder mode (Palma). Known here only so a file that names it reads back as itself: a save never turns
+       it into Normal, and choosing Normal on such a file really changes it. Never offered. */
+    LIVE("live", "Live", "Real A2 for a camera finder.", hidden = true);
 
     companion object {
         fun fromKey(k: String) = entries.firstOrNull { it.key == k } ?: QUALITY
@@ -48,6 +51,17 @@ enum class Mode(val key: String, val title: String, val blurb: String, val hidde
 }
 
 data class AppMode(val pkg: String, val mode: Mode)
+
+/* 2026-12-12: the Go 7's own 4.3.1 refresh modes, the default refresh profile (the bridge's stock_* keys). Regal is
+   offered to apps that are not part of the system only, as on 4.3.1. Names and order as Boox shows them. */
+enum class StockMode(val key: String, val title: String) {
+    REGAL("regal", "Regal"), HD("hd", "HD"), SPEED("speed", "Speed");
+    companion object {
+        fun fromKey(k: String): StockMode? = entries.firstOrNull { it.key == k }
+        /** the modes offered to an app of this class (system: HD, Speed; other: Regal, HD, Speed) */
+        fun offered(system: Boolean) = if (system) listOf(HD, SPEED) else entries.toList()
+    }
+}
 
 /** One physical-button assignment. scope "*" = device default, otherwise a package. slot: ut uh lt lh both. */
 data class BtnRule(val scope: String, val slot: String, val action: String)
@@ -225,10 +239,60 @@ data class Config(
     val lightEdit: String = "",
     val presetOf: Map<String, String> = emptyMap(),  // scope -> preset name last applied (display only)
     val profiles: List<Profile> = emptyList(),       // user-named profiles
+    // Lossless writes (2026-12-12, the stock refresh profile): the raw text of every key that appeared once in the file
+    // as read, and what this app would have written for it then. serialize() writes a key back exactly as it was read
+    // when the edit left it unchanged, so live=-1, a hand-tuned settle_ms outside the slider, bands or burst_ms never
+    // change just because some other setting was saved.
+    // The refresh profile (2026-12-12): stock (the default, also with no key) = the Go 7's own 4.3.1 modes; experimental =
+    // every refresh choice above. Stock's own records below; neither profile ever writes the other's.
+    val refreshExperimental: Boolean = false,
+    val stockApps: Map<String, StockMode> = emptyMap(),
+    val stockSystem: StockMode = StockMode.HD,
+    val stockOther: StockMode = StockMode.SPEED,
+    val stockGcTaps: Int = 20,            // a full refresh every N taps, 0 = never (4.3.1's Full Refresh by Tap, 0..50)
+    val stockDragSpeed: Boolean = true,   // Speed while dragging (4.3.1's Switch to Speed Mode when dragging)
+    val readBack: ReadBack = ReadBack.NONE,
 ) {
+    /** What parse() saw, for preserveUnchanged. Never part of equality: two configs with the same settings are equal however they were read. */
+    /* [text] is the merge base of the next whole save (ConfigStore.save): what this screen would have written when it read
+       the file, then what it wrote at its last save (its own serialization, never the merged file: a record another writer
+       changed meanwhile must still read as untouched by this screen). Every copy() of a Config shares it. */
+    class ReadBack(val raw: Map<String, String>, val parsed: Map<String, String>, val dropped: List<Pair<String, String>> = emptyList(), @Volatile var text: String = "") {
+        /** The darkness and inversion in force when the screen read the file or last saved it (R8.1): the base for "did this
+         *  screen change it", which re-parsing [text] cannot give, since its record order is the serializer's, not the file's. */
+        @Volatile var dark: Int? = null
+        @Volatile var invert: Boolean? = null
+        override fun equals(other: Any?) = other is ReadBack
+        override fun hashCode() = 0
+        override fun toString() = "ReadBack"
+        companion object { val NONE = ReadBack(emptyMap(), emptyMap()) }
+    }
+
     /** The bridge's engine_mode for this choice: adaptive carries the goal, off is observe (telemetry) or disabled, safe pins the baseline. */
     fun engineMode(): String = when { engineSafe -> "safe"; adaptive in ADAPTIVE_GOALS -> "adaptive"; engineTelemetry -> "observe"; else -> "disabled" }
-    fun serialize(): String = buildString {
+    fun serialize(): String = preserveUnchanged(freshText())
+
+    /** [text] with each single-valued key whose value this edit did not change put back as it was read. */
+    private fun preserveUnchanged(text: String): String {
+        val rawSingles = readBack.raw; val parsedSingles = readBack.parsed
+        if (rawSingles.isEmpty()) return text
+        val counts = singleCounts(text)
+        val body = text.lineSequence().joinToString("\n") { line ->
+            val eq = line.indexOf('=')
+            if (eq <= 0 || line.startsWith("#")) return@joinToString line
+            val k = line.substring(0, eq); val v = line.substring(eq + 1)
+            val raw = rawSingles[k]
+            if (raw != null && counts[k] == 1 && parsedSingles[k] == v) "$k=$raw" else line
+        }
+        // A key the file had that this save would not write at all is kept too (engine_goal while the engine is off is
+        // the case: Experimental turned back on must find the goal the user chose). Not the retired keys, and not
+        // engine_goal under the safe baseline, which must read back as Off (see serialize).
+        val engineMode = counts["engine_mode"]?.let { text.lineSequence().firstOrNull { it.startsWith("engine_mode=") }?.substringAfter('=') }
+        val dropped = readBack.dropped.filter { (k, _) -> k !in counts && !(k == "engine_goal" && engineMode == "safe") }
+        return if (dropped.isEmpty()) body else body.trimEnd('\n') + "\n" + dropped.joinToString("") { (k, v) -> "$k=$v\n" }
+    }
+
+    internal fun freshText(): String = buildString {
         appendLine("# written by E-Ink Settings; the bridge reloads this within a second")
         appendLine("mode=${mode.key}")
         appendLine("settle_ms=$settleMs")
@@ -289,10 +353,145 @@ data class Config(
         if (lightEdit.isNotEmpty()) appendLine("light_edit=$lightEdit")
         presetOf.toSortedMap().forEach { (k, v) -> appendLine("preset=$k:$v") }
         profiles.forEach { appendLine("profile=${it.name}:${it.spec()}") }
+        appendLine("refresh_profile=${if (refreshExperimental) "experimental" else "stock"}")
+        appendLine("stock_system=${stockSystem.key}")
+        appendLine("stock_other=${stockOther.key}")
+        appendLine("stock_gc_taps=$stockGcTaps")
+        appendLine("stock_drag_speed=${if (stockDragSpeed) 1 else 0}")
+        stockApps.toSortedMap().forEach { (k, v) -> appendLine("stock_app=$k:${v.key}") }
         extra.forEach { appendLine(it) }
     }
 
     companion object {
+        /** How many times each key appears as a key=value line in [text] (comments and blanks ignored). */
+        /** The keys that are the stock refresh profile's own records. */
+        val STOCK_KEYS = setOf("refresh_profile", "stock_system", "stock_other", "stock_gc_taps", "stock_drag_speed", "stock_app")
+
+        /** Keys written once per app or rule; a record of one is identified by key and its first field (record id). */
+        val MULTI_KEYS = setOf("app", "stock_app", "engine_app", "light_app", "preset", "drag", "profile", "enh", "btn", "scroll")
+        const val STOCK_APPS_MAX = 512   // the bridge's table holds 512 (epdbridge.c stock_rules)
+        const val STOCK_PKG_MAX = 127    // the longest package the bridge's front-app name can match (fg_pkg[128])
+
+        /** A stock value trimmed as the bridge trims it (parse_conf): spaces and tabs before, spaces, tabs and a CR after. */
+        internal fun stockTrim(v: String): String = v.trimStart(' ', '\t').trimEnd(' ', '\t', '\r')
+        /** A number as the bridge's strtol reads a whole value: optional sign and digits, out-of-range values pinned to the end
+         *  of the range; anything else is no number. */
+        internal fun stockNumber(t: String): Long? {
+            if (!Regex("[+-]?[0-9]+").matches(t)) return null
+            return t.toLongOrNull() ?: if (t.startsWith("-")) Long.MIN_VALUE else Long.MAX_VALUE
+        }
+
+        /** Is [line] one of the stock profile's records, read exactly as the bridge reads a line: the key is everything
+         *  before the first '=', untrimmed, so an indented or commented line is not one. */
+        fun isStockLine(line: String): Boolean { val eq = line.indexOf('='); return eq > 0 && !line.startsWith("#") && line.substring(0, eq) in STOCK_KEYS }
+
+        /** A stock record's identity, its value read as the bridge reads it (stock_app: the package trimmed, up to the last colon). */
+        internal fun stockRecordId(line: String): String? {
+            val t = line.trimEnd('\r'); val eq = t.indexOf('='); if (eq <= 0) return null
+            val k = t.substring(0, eq)
+            return if (k == "stock_app") "stock_app=" + stockTrim(t.substring(eq + 1)).substringBeforeLast(':') else k
+        }
+
+        /** A record's identity for the merge: the key, and for the per-app keys the app (btn: scope and slot). */
+        internal fun recordId(line: String): String? {
+            val t = line.trimEnd('\r'); val eq = t.indexOf('=')
+            if (eq <= 0 || t.trimStart().startsWith("#")) return null
+            val k = t.substring(0, eq).trim(); val v = t.substring(eq + 1)
+            return when (k) { !in MULTI_KEYS -> k; "btn" -> "btn=" + v.substringBefore('='); else -> k + "=" + v.substringBefore(':') }
+        }
+        private fun group(text: String): LinkedHashMap<String, MutableList<String>> {
+            val m = LinkedHashMap<String, MutableList<String>>()
+            if (text.isNotEmpty()) text.removeSuffix("\n").split("\n").forEach { l -> recordId(l)?.let { m.getOrPut(it) { mutableListOf() } += l } }
+            return m
+        }
+
+        /** A whole save as a three-way merge (2026-12-12). [base] is the file as the screen read it, [ours] what the screen would
+         *  write now, [theirs] the file as it is at this moment. A record the screen did not change since it read the file is
+         *  taken from [theirs] (so a light the rocker set meanwhile, a switch moved in another screen, or a line another writer
+         *  added survives); one it did change is written as it now says (a removal included). Comments are this app's header. */
+        fun merge3(base: String, ours: String, theirs: String): String {
+            val b = group(base); val o = group(ours); val t = group(theirs)
+            val out = StringBuilder()
+            ours.lineSequence().takeWhile { it.startsWith("#") }.forEach { out.append(it).append('\n') }
+            val ids = LinkedHashSet<String>().apply { addAll(o.keys); addAll(t.keys) }
+            for (id in ids) {
+                val mine = o[id].orEmpty(); val read = b[id].orEmpty()
+                val take = if (mine == read) t[id].orEmpty() else mine
+                take.forEach { out.append(it).append('\n') }
+            }
+            return out.toString()
+        }
+
+        /** [text] with its stock records changed to say what [c] says, and nothing else touched: an unchanged record stays where
+         *  it is, byte for byte; a key the file does not have is added only when its value is not the default it already means;
+         *  a per-app rule removed in [c] is removed. Every other line, comments, indentation, CRLF and a last line without a
+         *  newline included, is left exactly as it was. */
+        fun replaceStockLines(text: String, c: Config): String {
+            val now = parse(text)
+            val want = LinkedHashMap<String, String?>()   // record id -> the line it should be (null: no line)
+            val has = { k: String -> text.split("\n").any { isStockLine(it.trimEnd('\r')) && it.startsWith("$k=") } }
+            fun single(k: String, v: String, default: String, cur: String) { if (v != cur) want[k] = if (v == default && !has(k)) null else "$k=$v" }   // unchanged: its line, spelling and duplicates stay as they are
+            single("refresh_profile", if (c.refreshExperimental) "experimental" else "stock", "stock", if (now.refreshExperimental) "experimental" else "stock")
+            single("stock_system", c.stockSystem.key, StockMode.HD.key, now.stockSystem.key)
+            single("stock_other", c.stockOther.key, StockMode.SPEED.key, now.stockOther.key)
+            single("stock_gc_taps", c.stockGcTaps.toString(), "20", now.stockGcTaps.toString())
+            single("stock_drag_speed", if (c.stockDragSpeed) "1" else "0", "1", if (now.stockDragSpeed) "1" else "0")
+            var room = STOCK_APPS_MAX - now.stockApps.size
+            (now.stockApps.keys + c.stockApps.keys).forEach { pkg ->
+                if (now.stockApps[pkg] == c.stockApps[pkg]) return@forEach
+                if (pkg !in now.stockApps) { if (room <= 0 || pkg.isEmpty() || pkg.length > STOCK_PKG_MAX) return@forEach; room-- }   // past the bridge's table: not written, never shown as applied
+                want["stock_app=$pkg"] = c.stockApps[pkg]?.let { "stock_app=$pkg:${it.key}" }
+            }
+            if (want.isEmpty()) return text
+            val lines = if (text.isEmpty()) mutableListOf() else text.split("\n").toMutableList()   // the last element is "" when the file ends in a newline
+            val done = HashSet<String>()
+            val outLines = mutableListOf<String>()
+            for (l in lines) {
+                val id = if (isStockLine(l.trimEnd('\r'))) stockRecordId(l) else null
+                if (id == null || id !in want) { outLines += l; continue }
+                if (id in done) continue   // a duplicate of a record being rewritten: one line says it now
+                done += id; want[id]?.let { outLines += it + (if (l.endsWith("\r")) "\r" else "") }
+            }
+            val add = want.filter { (id, line) -> id !in done && line != null }.values.filterNotNull()
+            if (add.isEmpty()) return outLines.joinToString("\n")
+            val body = outLines.joinToString("\n")
+            val sep = if (body.isEmpty() || body.endsWith("\n")) "" else "\n"
+            return body + sep + add.joinToString("") { it + "\n" }
+        }
+
+        /** [serialized] with its stock records replaced by those in [current] (the file as it is now), each kept byte for byte.
+         *  A file with none (a first save, or one from before the stock profile) gets none: the bridge's defaults are stock's. */
+        fun keepStockLines(current: String, serialized: String): String {
+            val body = serialized.lineSequence().filterNot { isStockLine(it) }.joinToString("\n").trimEnd('\n')
+            val stock = if (current.isEmpty()) emptyList() else current.split("\n").filter { isStockLine(it.trimEnd('\r')) }   // each line as it is, a CR included
+            return body + "\n" + stock.joinToString("") { it + "\n" }
+        }
+
+        /** What a whole save writes over [theirs], the file as it is now: the merge against this screen's base, the file's own
+         *  stock records, no preview line unless [trial] is one. Second: the screen's new base (its own serialization). */
+        /** [undo]: a screen taking back its own changes (Quick Adjust's Cancel and Escape, R17.3): a record goes back to [c]'s
+         *  value only while the file still holds this screen's last write of it; a record another writer changed since keeps
+         *  theirs (merge3 with the file and the target swapped). */
+        fun wholeSaveText(c: Config, theirs: String, trial: String? = null, undo: Boolean = false): Pair<String, String> {
+            val ours = c.serialize()
+            var merged = keepStockLines(theirs, if (undo) merge3(c.readBack.text, theirs, ours) else merge3(c.readBack.text, ours, theirs)).split("\n").filterNot { it.startsWith("enh_trial=") }.joinToString("\n")
+            // the darkness and the inversion are decided by the order of enh_dark / enh_invert and enh_default's dark= / invert,
+            // which a merge of unchanged records can reverse: the value this save means (the screen's if it changed it, else the
+            // file's) is written last, explicitly, wherever the merged text would resolve differently (the bridge applies in order)
+            val base = parse(c.readBack.text); val disk = parse(theirs)
+            val baseDark = c.readBack.dark ?: base.enhDark; val baseInvert = c.readBack.invert ?: base.enhInvert
+            val wantDark = if (undo) { if (disk.enhDark == baseDark) c.enhDark else disk.enhDark } else if (c.enhDark != baseDark) c.enhDark else disk.enhDark
+            val wantInvert = if (undo) { if (disk.enhInvert == baseInvert) c.enhInvert else disk.enhInvert } else if (c.enhInvert != baseInvert) c.enhInvert else disk.enhInvert
+            fun pin(key: String, value: String) { merged = merged.split("\n").filterNot { it.startsWith("$key=") }.joinToString("\n").trimEnd('\n') + "\n$key=$value\n" }
+            if (parse(merged).enhDark != wantDark) pin("enh_dark", "$wantDark")
+            if (parse(merged).enhInvert != wantInvert) pin("enh_invert", if (wantInvert) "1" else "0")
+            return (if (trial == null) merged else merged.trimEnd('\n') + "\n" + trial + "\n") to ours
+        }
+
+        internal fun singleCounts(text: String): Map<String, Int> = text.lineSequence().map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") && it.indexOf('=') > 0 }
+            .groupingBy { it.substring(0, it.indexOf('=')) }.eachCount()
+
         fun parse(text: String): Config {
             var c = Config()
             var pendingGoal: String? = null   // engine_goal read before engine_mode=adaptive
@@ -300,6 +499,7 @@ data class Config(
             val enhRules = mutableListOf<EnhRule>()
             val btn = mutableListOf<BtnRule>(); val dragSettle = mutableListOf<String>(); val adaptiveApps = mutableMapOf<String, String>(); val lightApps = mutableMapOf<String, Pair<Int, Int>>(); val scrollApps = mutableMapOf<String, Int>(); val presetOf = mutableMapOf<String, String>(); val profiles = mutableListOf<Profile>()
             val extra = mutableListOf<String>()
+            val stockApps = mutableMapOf<String, StockMode>()
             text.lineSequence().forEach { raw ->
                 val line = raw.trim()
                 if (line.isEmpty() || line.startsWith("#")) return@forEach
@@ -354,7 +554,7 @@ data class Config(
                     "skip_swipe" -> c = c.copy(skipSwipe = v.trim() == "1")
                     "cover_app" -> c = c.copy(coverApp = v.trim())
                     "power_app" -> c = c.copy(powerApp = v.trim())
-                    "enh_default" -> EnhRule.parseSpec(v.trim())?.let { (e, inv, _) -> c = c.copy(enhDefault = e, enhInvert = c.enhInvert || inv) }
+                    "enh_default" -> EnhRule.parseSpec(v.trim())?.let { (e, inv, _, d) -> c = c.copy(enhDefault = e, enhInvert = c.enhInvert || inv, enhDark = if (d >= 0) d else c.enhDark) }   // dark= here is the device darkness, as the bridge reads it (a later enh_dark line still wins)
                     "enh_invert" -> c = c.copy(enhInvert = v.trim() == "1")
                     "enh_gray_pct" -> v.toIntOrNull()?.let { c = c.copy(enhGrayPct = it.coerceIn(1, 60)) }
                     "enh_dark" -> v.toIntOrNull()?.let { c = c.copy(enhDark = it.coerceIn(0, 100)) }
@@ -388,17 +588,51 @@ data class Config(
                     "profile" -> { val colon = v.indexOf(':'); if (colon > 0) Profile.parse(v.substring(0, colon), v.substring(colon + 1))?.let { profiles += it } }
                     "app" -> {
                         val colon = v.lastIndexOf(':')
-                        if (colon > 0) apps += AppMode(v.substring(0, colon), Mode.fromKey(v.substring(colon + 1)))
+                        if (colon > 0) {
+                            val mk = v.substring(colon + 1)
+                            // a mode this app does not know (live, or one a newer bridge adds) is kept as its raw line, never turned into quality
+                            if (Mode.entries.any { it.key == mk }) apps += AppMode(v.substring(0, colon), Mode.fromKey(mk)) else extra += line
+                        }
                     }
                     // serialize() writes these itself; filing them under extra appended another copy on
                     // every save. ink_tile is retired (the bridge parsed it into a dead variable) and
                     // must be dropped here too, or it would be preserved forever as an extra line.
+                    "refresh_profile" -> if (raw.startsWith(k)) c = c.copy(refreshExperimental = stockTrim(v) == "experimental")
+                    "stock_system" -> if (raw.startsWith(k)) StockMode.fromKey(stockTrim(v))?.takeIf { it != StockMode.REGAL }?.let { c = c.copy(stockSystem = it) }
+                    "stock_other" -> if (raw.startsWith(k)) StockMode.fromKey(stockTrim(v))?.let { c = c.copy(stockOther = it) }
+                    "stock_gc_taps" -> if (raw.startsWith(k)) stockNumber(stockTrim(v))?.let { c = c.copy(stockGcTaps = it.coerceIn(0, 50).toInt()) }
+                    "stock_drag_speed" -> if (raw.startsWith(k)) { val t = stockTrim(v); val n = stockNumber(t); if (n != null) c = c.copy(stockDragSpeed = n != 0L) else if (t.isNotEmpty()) c = c.copy(stockDragSpeed = true) }
+                    "stock_app" -> { val t = stockTrim(v); val colon = t.lastIndexOf(':'); val m = if (colon > 0 && raw.startsWith(k)) StockMode.fromKey(t.substring(colon + 1)) else null
+                        val pkg = if (colon > 0) t.substring(0, colon) else ""
+                        if (m != null && pkg.length <= STOCK_PKG_MAX && (stockApps.size < STOCK_APPS_MAX || pkg in stockApps)) stockApps[pkg] = m else extra += line }
                     "bands", "burst_ms", "pen", "ink_tile" -> {}
                     else -> extra += line
                 }
             }
             pendingGoal?.let { g -> if (c.adaptive in ADAPTIVE_GOALS || c.engineSafe) c = c.copy(adaptive = g) }
-            return c.copy(apps = apps, enhRules = enhRules, extra = extra, btnRules = btn, dragSettleApps = dragSettle, adaptiveApps = adaptiveApps, lightApps = lightApps, scrollApps = scrollApps, presetOf = presetOf, profiles = profiles)
+            val parsed = c.copy(apps = apps, enhRules = enhRules, extra = extra, btnRules = btn, dragSettleApps = dragSettle, adaptiveApps = adaptiveApps, lightApps = lightApps, scrollApps = scrollApps, presetOf = presetOf, profiles = profiles, stockApps = stockApps)
+            val readCounts = singleCounts(text)
+            val raw = mutableMapOf<String, String>()
+            // a key written more than once counts by its last line, as both readers apply it (the last one wins)
+            text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") && it.indexOf('=') > 0 }.forEach { l ->
+                val k = l.substring(0, l.indexOf('=')); if (k !in MULTI_KEYS) raw[k] = l.substring(l.indexOf('=') + 1)
+            }
+            val fresh = parsed.freshText(); val freshCounts = singleCounts(fresh)
+            val asParsed = fresh.lineSequence().filter { it.indexOf('=') > 0 && !it.startsWith("#") }
+                .map { it.substring(0, it.indexOf('=')) to it.substring(it.indexOf('=') + 1) }.filter { freshCounts[it.first] == 1 }.toMap()
+            // single keys the file had that this app would not write back, minus the retired ones it drops on purpose
+            val retired = setOf("ink_tile", "scroll_clean", "bands", "burst_ms", "pen", "enh_trial")   // enh_trial: a 6-second preview, never kept
+            val dropped = raw.filterKeys { it !in freshCounts && it !in retired && it !in STOCK_KEYS && parsed.extra.none { l -> l.startsWith("$it=") } }.toList()
+            // enh_dark: the darkness in force may come from a later enh_default's dark=; its own raw spelling then says
+            // something else, and putting it back after enh_default (serialize's order) would change the darkness
+            // a raw enh_dark / enh_invert that is not what is in force (an enh_default after it won) is not kept: the serializer
+            // writes these after enh_default, so the raw spelling would reverse the outcome on a re-parse (R9.4)
+            val keepRaw = raw.filterKeys { it in asParsed && !(it == "enh_dark" && raw[it]?.trim()?.toIntOrNull() != parsed.enhDark) && !(it == "enh_invert" && (raw[it]?.trim() == "1") != parsed.enhInvert) }
+            val read = parsed.copy(readBack = ReadBack(keepRaw, asParsed, dropped))
+            // the merge base is what this screen would write unchanged, so a value it never touched is never taken for its edit
+            // (a key the file lacks, which serialize supplies at its default, included)
+            read.readBack.text = read.serialize(); read.readBack.dark = read.enhDark; read.readBack.invert = read.enhInvert
+            return read
         }
     }
 }
@@ -432,10 +666,15 @@ fun Config.btnAction(pkg: String, slot: String): String =
         ?: (if (pkg != "*") btnRules.firstOrNull { it.scope == "*" && it.slot == slot }?.action else null)
         ?: BtnActions.defaults[slot] ?: "none"
 fun Config.applyProfile(pkg: String, p: Profile): Config =
-    withScopeMode(pkg, p.mode).withScopeEnh(pkg, p.enh, p.invert, p.weight).copy(presetOf = presetOf + (pkg to p.name))
+    // the stock refresh profile (2026-12-12): a preset is its appearance only; the experimental refresh keys stay as they were
+    (if (refreshExperimental) withScopeMode(pkg, p.mode) else this).withScopeEnh(pkg, p.enh, p.invert, p.weight).copy(presetOf = presetOf + (pkg to p.name))
 /** Everything one app carries, removed: back to the device defaults. */
-fun Config.resetScope(pkg: String) = copy(apps = apps.filterNot { it.pkg == pkg }, enhRules = enhRules.filterNot { it.pkg == pkg },
-    scrollApps = scrollApps - pkg, btnRules = btnRules.filterNot { it.scope == pkg }, presetOf = presetOf - pkg, dragSettleApps = dragSettleApps - pkg, adaptiveApps = adaptiveApps - pkg, lightApps = lightApps - pkg)
+/** keepRefresh: the experimental refresh records (mode, raw app rule, drag, adaptive goal) stay, for a reset under the stock
+ *  profile, which takes back only the stock rule (editStock) and the appearance. */
+fun Config.resetScope(pkg: String, keepRefresh: Boolean = false) = copy(enhRules = enhRules.filterNot { it.pkg == pkg },
+    scrollApps = scrollApps - pkg, btnRules = btnRules.filterNot { it.scope == pkg }, presetOf = presetOf - pkg, lightApps = lightApps - pkg).let { c ->
+    if (keepRefresh) c else c.copy(apps = apps.filterNot { it.pkg == pkg }, extra = extra.filterNot { it.startsWith("app=$pkg:") }, dragSettleApps = dragSettleApps - pkg, adaptiveApps = adaptiveApps - pkg)
+}
 /** The light [pkg] shows: its own, or the device's. */
 fun Config.lightOf(pkg: String): Pair<Int, Int> = lightApps[pkg] ?: (cold to warm)
 /** A new light for [pkg]: an app gets one of its own, the device's sliders set the device's. */
@@ -467,10 +706,86 @@ object ConfigStore {
             history(ctx).drop(12).forEach { it.delete() }
         } catch (_: Exception) {}
     }
-    fun rollback(ctx: Context, snap: File): Boolean = try { save(ctx, Config.parse(snap.readText())); true } catch (_: Exception) { false }
+    /** The snapshot's own bytes put back in one rename: every record as it was then, stock ones included; false when it failed. */
+    fun rollback(ctx: Context, snap: File): Boolean = try {
+        val bytes = snap.readBytes()   // read first: taking the snapshot of the current file may retire the oldest one
+        locked(ctx) { snapshot(ctx); writeAtomically(file(ctx), bytes, "rollback") }
+    } catch (_: Exception) { false }
+
+    /** Every writer of epd.conf takes this lock around its read, merge and rename: this app's screens (one process, so a
+     *  monitor first: a FileChannel lock is per process) and the bridge's conf_put (a POSIX record lock on the same file). */
+    private val jvmLock = Any()
+    private const val LOCK = "epd.conf.lock"
+    private fun <T> locked(ctx: Context, body: () -> T): T = synchronized(jvmLock) {
+        var raf: java.io.RandomAccessFile? = null; var lock: java.nio.channels.FileLock? = null
+        // the lock (shared with the bridge's conf_put): tryLock, 40 tries 5 ms apart (about 200 ms of retry sleeps; a save that
+        // also waits behind another save of this app's waits for that one first); a save that still cannot have it goes
+        // ahead, logged, because losing the user's own edit outright is worse than the rare overlap the lock exists for
+        // tryLock, never a blocking lock: a save from a tap must not hold the screen while the bridge writes (R8.12); the
+        // bridge holds it for one small file's write, so 40 tries 5 ms apart is ample
+        try {
+            raf = java.io.RandomAccessFile(Store.file(ctx, LOCK), "rw")
+            for (i in 0 until 40) { lock = try { raf.channel.tryLock() } catch (_: java.nio.channels.OverlappingFileLockException) { null }; if (lock != null) break; Thread.sleep(5) }
+            if (lock == null) android.util.Log.w("EpdConfig", "config lock held for 200 ms, saving without it")
+        } catch (e: Exception) { android.util.Log.w("EpdConfig", "config lock unavailable, saving without it", e) }
+        try { body() } finally { try { lock?.release() } catch (_: Exception) {}; try { raf?.close() } catch (_: Exception) {} }
+    }
+
+    /** One writer's own temporary file and one rename, so two saves (this app's screens, the stock switch) never share a .tmp;
+     *  true when the file now holds [text]. */
+    private fun writeAtomically(f: File, text: String, what: String): Boolean = writeAtomically(f, text.toByteArray(), what)
+    private fun writeAtomically(f: File, bytes: ByteArray, what: String): Boolean {
+        f.parentFile?.mkdirs()
+        val tmp = File.createTempFile("$NAME.", ".tmp", f.parentFile)
+        return try {
+            tmp.writeBytes(bytes)
+            if (tmp.renameTo(f)) true else { android.util.Log.w("EpdConfig", "$what: rename failed"); tmp.delete(); false }
+        } catch (e: Exception) { android.util.Log.w("EpdConfig", "$what failed", e); tmp.delete(); false }
+    }
     fun exportText(ctx: Context): String = "$EXPORT_HEADER device=${android.os.Build.MODEL} app=${try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName } catch (_: Exception) { "?" }} at=${System.currentTimeMillis()}\n" + load(ctx).serialize()
 
     fun file(ctx: Context): File = Store.file(ctx, NAME)
+
+    /** Change only the stock refresh records, in the file as it is now (2026-12-12). The profile switch and every stock
+     *  control go through here, never through save(): a whole-config save from a screen opened earlier could put back
+     *  experimental records changed since, and the switch must leave every experimental record exactly as it was. */
+    /** The stock records edited line by line; returns the file as it now reads (a rule past the table's cap, or a failed
+     *  write, shows there as not applied: callers take their stock view from it, R9.10), or null if it could not be read. */
+    /** [expect]: the profile the caller acted on; refused (null) under the lock if another is in force by then, and a change of
+     *  refresh_profile itself is refused while epd.override forces one (R11.2). */
+    /** A stock edit's outcome: [file] the file as it now reads; [applied] true only if it now says what the edit asked for
+     *  (false: a rule past the table's cap, or a failed write, R12.2). */
+    class StockEdit(val file: Config, val applied: Boolean)
+    fun editStock(ctx: Context, expect: Boolean? = null, edit: (Config) -> Config): StockEdit? = try {
+        locked(ctx) {
+            snapshot(ctx); migrate(ctx)
+            val f = file(ctx)
+            val before = if (f.exists()) f.readText() else ""
+            val now = Config.parse(before); val want = edit(now)
+            if ((expect != null && inForceOf(ctx, before) != expect) || (want.refreshExperimental != now.refreshExperimental && forced(ctx))) {
+                android.util.Log.i("EpdConfig", "stock refresh save: the refresh profile changed under the screen, not written"); null
+            } else {
+                val out = Config.replaceStockLines(before, want)
+                val result = Config.parse(if (out == before || writeAtomically(f, out, "stock refresh save")) out else before)
+                // applied: every record the edit changed now reads as asked; a rule the cap newly admits elsewhere is not a failure (R13.7)
+                val keys = (now.stockApps.keys + want.stockApps.keys).filter { now.stockApps[it] != want.stockApps[it] }
+                val scalars = { c: Config -> listOf(c.refreshExperimental, c.stockSystem, c.stockOther, c.stockGcTaps, c.stockDragSpeed) }
+                StockEdit(result, keys.all { result.stockApps[it] == want.stockApps[it] } &&
+                    scalars(result).zip(scalars(now)).zip(scalars(want)).all { (rn, w) -> rn.second == w || rn.first == w })
+            }
+        }
+    } catch (e: Exception) { android.util.Log.w("EpdConfig", "stock refresh save failed", e); null }
+    fun editStock(ctx: Context, edit: (Config) -> Config): StockEdit? = editStock(ctx, null, edit)
+
+    /** Which refresh profile is in force now, read fresh: epd.override's when it forces one (bridge state profile_forced=1),
+     *  else the file's own refresh_profile. For screens that stay open across a change (the quick controls, R9.1). */
+    fun inForce(ctx: Context): Boolean = try { inForceOf(ctx, file(ctx).let { if (it.exists()) it.readText() else "" }) } catch (_: Exception) { false }
+    private fun stateNow(ctx: Context): Map<String, String> = try { Store.file(ctx, "state").let { if (it.exists()) it.readLines() else emptyList() }.associate { it.substringBefore('=') to it.substringAfter('=', "") } } catch (_: Exception) { emptyMap() }
+    private fun forced(ctx: Context) = stateNow(ctx)["profile_forced"] == "1"
+    private fun inForceOf(ctx: Context, text: String): Boolean {
+        val st = stateNow(ctx)
+        return if (st["profile_forced"] == "1") st["profile"] == "experimental" else Config.parse(text).refreshExperimental
+    }
     /** A fresh install (2026-11-14, the official image) starts from the system's tuned defaults, the same file
      *  booxboot.sh seeds the display service with, not from this class's own defaults. */
     private fun migrate(ctx: Context) {
@@ -484,8 +799,15 @@ object ConfigStore {
         migrate(ctx)
         val f = file(ctx)
         val c = if (f.exists()) Config.parse(f.readText()) else Config()
-        return adoptLight(ctx, c)
+        return adoptProfile(ctx, adoptLight(ctx, c))
     }
+
+    /** The profile in force: epd.override may set it over the file (the bridge's state file says profile_forced=1), and every
+     *  screen then acts on the forced one. In memory only: whole saves keep the file's own stock records (keepStockLines). */
+    private fun adoptProfile(ctx: Context, c: Config): Config = try {
+        val st = Store.file(ctx, "state").readLines().associate { it.substringBefore('=') to it.substringAfter('=', "") }
+        if (st["profile_forced"] == "1") c.copy(refreshExperimental = st["profile"] == "experimental") else c
+    } catch (_: Exception) { c }
 
     /** The light is driven by Android's backlight as well as by this app (Kindle's own slider, the
      *  system slider), so the saved cold= can be stale. The bridge publishes the real level in its
@@ -509,27 +831,38 @@ object ConfigStore {
     } catch (_: Exception) { c }
 
     /** Save plus a one-shot preview line the bridge honours for 6 seconds (never read back). */
-    fun saveWithTrial(ctx: Context, c: Config, spec: String) {
-        try {
-            val f = file(ctx); f.parentFile?.mkdirs()
-            val tmp = File(f.parentFile, "$NAME.tmp")
-            tmp.writeText(c.serialize() + "enh_trial=$spec;${System.currentTimeMillis() / 1000}\n")
-            if (!tmp.renameTo(f)) { f.writeText(c.serialize()); tmp.delete() }
-        } catch (e: Exception) { android.util.Log.w("EpdConfig", "trial save failed", e) }
-    }
+    fun saveWithTrial(ctx: Context, c: Config, spec: String) = wholeSave(ctx, c, "enh_trial=$spec;${System.currentTimeMillis() / 1000}", "trial save")
 
-    fun save(ctx: Context, c: Config) {
-        snapshot(ctx)
-        // Unguarded, this ran straight out of a Compose onValueChange: an IOException would kill the
-        // app mid-drag, and an ignored renameTo result meant a setting could vanish with no sign.
-        try {
-            val f = file(ctx)
-            f.parentFile?.mkdirs()
-            val tmp = File(f.parentFile, "$NAME.tmp")
-            tmp.writeText(c.serialize())
-            if (!tmp.renameTo(f)) { f.writeText(c.serialize()); tmp.delete() }
-        } catch (e: Exception) { android.util.Log.w("EpdConfig", "config save failed", e) }
-    }
+    // Unguarded, this ran straight out of a Compose onValueChange: an IOException would kill the app mid-drag, and an
+    // ignored renameTo result meant a setting could vanish with no sign.
+    fun save(ctx: Context, c: Config) = wholeSave(ctx, c, null, "config save")
+    /** A save made for the profile [expect] (Settings' pages): refused, false, when the profile in force is no longer that
+     *  one when the lock is held (R10.8, R10.9), so a page left open across a switch never writes the other profile's
+     *  settings; the caller reloads. */
+    fun save(ctx: Context, c: Config, expect: Boolean): Boolean = wholeSave(ctx, c, null, "config save", expect)
+
+    /** A whole save (Config.wholeSaveText): merged with the file as it is now, under the lock. The stock records belong to
+     *  editStock alone, so a screen opened before the Experimental switch moved cannot put the old profile back. */
+    /** A screen taking back its own changes: see Config.wholeSaveText's undo (R17.3). */
+    fun undo(ctx: Context, c: Config): Boolean = undoWritten(ctx, c) != null
+    /** As [undo], returning the text written (null: nothing written), so a screen can show what the merge kept (R23.2). */
+    fun undoWritten(ctx: Context, c: Config): String? = wholeSaveOut(ctx, c, null, "config undo", undo = true)
+    private fun wholeSave(ctx: Context, c: Config, trial: String?, what: String, expect: Boolean? = null, undo: Boolean = false): Boolean =
+        wholeSaveOut(ctx, c, trial, what, expect, undo) != null
+    private fun wholeSaveOut(ctx: Context, c: Config, trial: String?, what: String, expect: Boolean? = null, undo: Boolean = false): String? = try {
+        locked(ctx) {
+            snapshot(ctx)
+            val f = file(ctx); f.parentFile?.mkdirs()
+            val theirs = if (f.exists()) f.readText() else ""
+            if (expect != null && inForceOf(ctx, theirs) != expect) { android.util.Log.i("EpdConfig", "$what: the refresh profile changed under the screen, not written"); null }
+            else {
+                val (out, ours) = Config.wholeSaveText(c, theirs, trial, undo)
+                val ok = writeAtomically(f, out, what)
+                if (ok && c.readBack !== Config.ReadBack.NONE) { c.readBack.text = ours; c.readBack.dark = c.enhDark; c.readBack.invert = c.enhInvert }
+                if (ok) out else null
+            }
+        }
+    } catch (e: Exception) { android.util.Log.w("EpdConfig", "$what failed", e); null }
 }
 
 /**

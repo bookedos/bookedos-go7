@@ -58,5 +58,28 @@ class Health(
     companion object {
         val SERVICES = listOf("zygote", "surfaceflinger", "servicemanager", "epdbridge")
         const val CHOOSER = "android"
+
+        /**
+         * A number for each reason [problem] gives, carried in the installer's check code (InstallCheck) so the computer
+         * can say why a first start was not well (2026-12-09: a user's code said "not well" and the reason stayed in a
+         * log only root reads). 1 means well and 0 "not well, reason not said" (images up to 1.1.9), so neither is used
+         * here. bookedos-installer/install.py REASONS holds the same numbers with the words the person reads; a test on
+         * each side pins the list.
+         */
+        const val TEST_MARK = 12
+        fun code(problem: String): Int = when {
+            problem == "the system is not up" -> 2
+            problem == "the system process restarted" -> 3
+            problem.startsWith("zygote is ") -> 4
+            problem.startsWith("surfaceflinger is ") -> 5
+            problem.startsWith("servicemanager is ") -> 6
+            problem.startsWith("epdbridge is ") -> 7
+            problem == "the package manager does not answer" -> 8
+            problem == "no home screen" -> 9
+            problem == "the home screen is not running" -> 10
+            problem == "the home screen keeps restarting" -> 11
+            problem == "marked not well for a test" -> TEST_MARK
+            else -> 0
+        }
     }
 }

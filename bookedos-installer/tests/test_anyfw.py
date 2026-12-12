@@ -47,6 +47,11 @@ class FirstStart(unittest.TestCase):
     def test_unhealthy_code_says_started(self):
         self.assertEqual(run([I.answer_code(N, "2026120201", "_b", False)])[0], "started")
 
+    def test_unhealthy_code_with_a_reason_says_why(self):
+        got, ui = run([I.answer_code(N, "2026120201", "_b", 7)])
+        self.assertEqual(got, "started")
+        self.assertIn("the display service (epdbridge) was not running", " ".join(str(x) for x in vars(ui).values()))
+
     def test_no_code_is_not_observed_even_with_usb_up(self):
         self.assertEqual(run([""], [{"adb": True}])[0], "not observed")
 
@@ -59,6 +64,12 @@ class FirstStart(unittest.TestCase):
 
     def test_dump_mode_is_not_observed(self):
         self.assertEqual(run(["x"], [{"dump": True}])[0], "not observed")
+
+    def test_a_device_in_dump_mode_does_not_take_away_the_code(self):
+        """Review 2026-12-09: the dump-mode sign is for the whole USB bus. Another device in that mode must not stop a
+        healthy tablet's owner from typing the code it shows."""
+        got, ui = run([I.answer_code(N, "2026120201", "_b", True)], [{"dump": True}])
+        self.assertEqual(got, "verified")
 
 
 from test_gpt_state import A_ACTIVE, A_IDLE, DISK_SECTORS, SEC, make_disk  # noqa: E402

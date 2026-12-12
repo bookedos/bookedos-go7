@@ -38,6 +38,8 @@ GO7_CLASSES = {
 # leftover bytes after the end of an image. The whole-partition hashes are still taken: they go into the report as
 # evidence, and they are how the install proves afterwards that it changed nothing it should not.
 EVIDENCE_CLASSES = ("retained_identity", "retained_unused")
+# The images that are the bootloader chain itself: a difference there gets its own words (see run, step 5).
+BOOTLOADER_PARTS = frozenset(("abl", "xbl", "xbl_config"))
 HASHED_LOGICAL = ("vendor", "odm")
 AVB_PARTS_HASH = ("boot", "dtbo", "recovery")
 AVB_PARTS_TREE = ("vendor", "odm", "system", "system_ext", "product")
@@ -197,7 +199,8 @@ class _MetaFs:
         self.view = devstate.Ext4View(self.fs)
 
 
-def run(read, disk_bytes: int, profile: dict, payload_id: str, progress=lambda *_: None) -> Admission:
+def run(read, disk_bytes: int, profile: dict, payload_id: str, progress=lambda *_: None,
+        note=lambda *_: None) -> Admission:
     a = Admission()
     read = sector_reader(read, limit=disk_bytes)
     # 1. the partition table: both copies, the exact layout, the classes, one active successful slot
@@ -220,8 +223,10 @@ def run(read, disk_bytes: int, profile: dict, payload_id: str, progress=lambda *
     # 2. control state: misc, then the metadata filesystem (clean, no update records, no BookedOS guard, no DSU)
     st = devstate.decode_misc(pr["misc"](0, by["misc"]["size"]))
     a.facts["misc"] = {k: st[k] for k in ("bcb_command", "vab", "challenge_range_zero", "challenge_range_ours")}
-    for why in (devstate.bcb_verdict(st, profile.get("misc_harmless", [])),
-                devstate.vab_verdict(st, profile.get("vab_idle", [[2, "none"]]))):
+    waiting = devstate.bcb_verdict(st, profile.get("misc_harmless", []))
+    a.facts["pending_command"] = bool(waiting)      # the caller keeps it: no restart into it, whatever a later read says
+    note("pending_command", bool(waiting))          # at once: a stop later in this check must not lose it
+    for why in (waiting, devstate.vab_verdict(st, profile.get("vab_idle", [[2, "none"]]))):
         if why:
             a.refuse(why)
     if not st["challenge_range_zero"] and not st["challenge_range_ours"]:   # an earlier BookedOS install's check is fine
@@ -339,6 +344,14 @@ def run(read, disk_bytes: int, profile: dict, payload_id: str, progress=lambda *
         a.refuse(f"this tablet's {', '.join(m + s for m in miss)} "
                  f"{'is' if len(miss) == 1 else 'are'} not the one{'' if len(miss) == 1 else 's'} {r['name']} ships; "
                  "nothing was changed. The log lists what was found so it can be checked")
+        if BOOTLOADER_PARTS & set(miss):
+            # 2026-12-06, a user's report: a bootloader from elsewhere had been written to unlock the tablet. It is never
+            # accepted (it is the code that checks everything else), and the way on is the owner's own copy of Boox's.
+            a.refuse(f"the bootloader files on slot {s[1:].upper()} are not the ones {r['name']} ships (another release's, a "
+                     "changed one or a damaged copy: the check cannot tell which). BookedOS is only installed beside "
+                     "exactly that bootloader. If you changed it yourself, the way back is a copy of that one partition "
+                     "taken from this tablet and this slot while it ran that release. Restore a backup in this installer "
+                     "does not do that")
     elif full and unsigned:
         a.refuse("Boox's signatures do not hold on this tablet and it does not run BookedOS (a damaged or changed system): "
                  "restore Boox's own system first; nothing was changed")

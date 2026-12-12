@@ -113,6 +113,38 @@ class FirstStart(unittest.TestCase):
         self.assertEqual(I.check_code("497357", self.N, "2026120201", "_b"), "started")
         self.assertIsNone(I.check_code("123456", self.N, "2026120201", "_b"))
 
+    def test_reason_codes_match_the_device(self):
+        # the same vectors as apps/updater core InstallCheckTest.kt reasonCodesMatchTheInstaller; numbers as Health.code
+        vectors = {2: "946248", 3: "563393", 4: "737854", 5: "762776", 6: "137167", 7: "155158", 8: "604286", 9: "456047", 10: "595612", 11: "579133", 12: "806935"}
+        self.assertEqual(sorted(I.REASONS), list(range(2, 13)))
+        for n, code in vectors.items():
+            self.assertEqual(I.answer_code(self.N, "2026120201", "_b", n), code)
+            self.assertEqual(I.check_code(code, self.N, "2026120201", "_b"), "started")
+            self.assertEqual(I.code_reason(code, self.N, "2026120201", "_b"), I.REASONS[n])
+        self.assertIsNone(I.code_reason("497357", self.N, "2026120201", "_b"))      # not well, reason not said (up to 1.1.9)
+        self.assertIsNone(I.code_reason("211409", self.N, "2026120201", "_b"))      # a healthy code is never a reason
+
+    def test_codes_that_fall_together_are_never_guessed(self):
+        """Six digits: now and then two answers share a code (found by search; the nonces are fixed here)."""
+        b, s = "2026120901", "_a"
+        n, code = bytes.fromhex("7f68a82bd9970083a4da074c37e824b0"), "518150"              # two reasons, one code
+        self.assertEqual(I.check_code(code, n, b, s), "started")
+        self.assertIsNone(I.code_reason(code, n, b, s))
+        n, code = bytes.fromhex("d2f02d8ee64231c4d02fb9b3156ef96a"), "050844"              # a reason's code is also the healthy code
+        self.assertEqual(I.answer_code(n, b, s, True), code)
+        self.assertIsNone(I.code_reason(code, n, b, s))
+        n, code = bytes.fromhex("48b97ac809d83eb52931cf2350ad7381"), "816265"              # a reason's code is also "not well, reason not said"
+        self.assertEqual(I.check_code(code, n, b, s), "started")
+        self.assertIsNone(I.code_reason(code, n, b, s))
+
+    def test_no_challenge_is_issued_whose_healthy_code_is_also_an_unhealthy_one(self):
+        """The nonce below gives one code for "started well" and for reason 12. The installer draws again."""
+        import os
+        from unittest import mock
+        bad, good = bytes.fromhex("d2f02d8ee64231c4d02fb9b3156ef96a"), bytes(range(16))
+        with mock.patch.object(os, "urandom", side_effect=[bad, good]):
+            self.assertEqual(I.new_nonce("2026120901", "_a"), good)
+
     def test_answer_read_back(self):
         import hashlib
         region = bytearray(4096)

@@ -53,6 +53,8 @@ object RefreshStyle {
 
 /** A style (preset or saved) applied with the refresh goal that goes with its mode. */
 fun Config.applyStyle(pkg: String, p: Profile): Config {
+    // the stock refresh profile (2026-12-12): a style is its appearance only; the refresh is the 4.3.1 mode's, never rewritten here
+    if (!refreshExperimental) return withScopeEnh(pkg, p.enh, p.invert, p.weight).copy(presetOf = presetOf + (pkg to p.name))
     val c = applyProfile(pkg, p); val goal = RefreshStyle.goalFor(p.mode)
     return if (pkg == "*") c.copy(adaptive = goal) else c.copy(adaptiveApps = c.adaptiveApps + (pkg to goal))
 }
@@ -121,5 +123,5 @@ object Units {
 }
 
 /** The apps with settings of their own, of any kind. */
-fun Config.ownScopes(): Set<String> = (apps.map { it.pkg } + enhRules.map { it.pkg } + btnRules.map { it.scope } + scrollApps.keys + adaptiveApps.keys + lightApps.keys + dragSettleApps)
+fun Config.ownScopes(): Set<String> = (stockApps.keys.toList() + apps.map { it.pkg } + enhRules.map { it.pkg } + btnRules.map { it.scope } + scrollApps.keys + adaptiveApps.keys + lightApps.keys + dragSettleApps)
     .filter { it != "*" && it != "NotificationShade" }.toSet()
