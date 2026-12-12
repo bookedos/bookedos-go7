@@ -7,7 +7,7 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 src="$here/../epdbridge.c"
-BLOCKS="rules_pure logo_pure type_secure_pure charge_pure"
+BLOCKS="rules_pure logo_pure type_secure_pure charge_pure volume_keys_pure"
 work=$(mktemp -d "${TMPDIR:-/tmp}/epd-rules-test.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 : > "$work/extracted.h"

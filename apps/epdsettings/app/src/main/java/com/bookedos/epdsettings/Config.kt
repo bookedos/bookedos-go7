@@ -14,6 +14,8 @@ import java.io.File
  *                                   modes without two-tone residue), -1 = never
  *   bold_text=0|150|300             Android font weight adjustment; 1 is the legacy spelling of 300
  *   volume_panel=1                  the side buttons open this app's volume panel (0 = Android's dialog)
+ *   volume_keys=<package>[:panel]   the volume keys go to this app itself, no panel (readers that turn pages
+ *                                   on them; Kindle, Mihon and others are built in); kept as an extra line
  *   cold=0..32                      white frontlight channel (brightness); Android's slider also drives it
  *   warm=0..32                      amber frontlight channel
  *   app=<package>:<mode>            per-app override, one line each
