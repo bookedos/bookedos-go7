@@ -122,13 +122,16 @@ def release_from_images(name: str, folder: Path, keys: dict, inventory: dict, su
             need(d is not None and avb.verify_hashtree(d, r), f"{base} does not match Boox's signature")
     tags = avb.tags_agree(avb.release_tags([vb, chain.child]))
     need(tags.agree, "the signed build fingerprints disagree")
-    images = {b: list(v) for b, v in sorted(inventory.items()) if b in admit.AB_BASES and b not in REPLACED}
+    images = {b: list(v) for b, v in sorted(inventory.items())
+              if b in admit.AB_BASES and b not in REPLACED and b not in admit.BOOTLOADER_PARTS}
+    evidence = {b: list(inventory[b]) for b in sorted(inventory) if b in admit.BOOTLOADER_PARTS}
     logical = {b: list(inventory[b]) for b in admit.HASHED_LOGICAL}
     rel = {"name": name, "tag": tags.tag, "suffixes": list(suffixes), "images": images, "logical": logical,
-           "transform": transform}
+           "evidence_images": evidence, "transform": transform}
     devprofile.check_release(rel)
-    say(f"release {name}: tag {tags.tag}, {len(images)} images + vendor and odm of the {len(inventory)} the update writes, "
-        "checked against the update's own record and Boox's signatures")
+    say(f"release {name}: tag {tags.tag}, {len(images)} gated images + vendor and odm (and {len(evidence)} bootloader parts "
+        f"recorded as evidence) of the {len(inventory)} the update writes, checked against the update's own record and "
+        "Boox's signatures")
     return rel
 
 

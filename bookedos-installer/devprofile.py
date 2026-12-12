@@ -21,7 +21,7 @@ _N = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
 _G = (0x6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296,
       0x4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5)
 
-PROFILE_SCHEMA = 2
+PROFILE_SCHEMA = 3
 
 
 class ProfileError(Exception):
@@ -165,9 +165,17 @@ def _pin(x) -> bool:
             and isinstance(x[1], str) and len(x[1]) == 64 and all(c in "0123456789abcdef" for c in x[1]))
 
 
+# The bootloader chain: pinned only as evidence, never as a gate (schema 3, installer 3.19). It is slot-specific and
+# varies between units and firmware revisions even when genuine, so an exact hash match refuses healthy tablets; the
+# SoC's own secure boot verifies it, and BookedOS never writes it. See admit.match_release.
+BOOTLOADER_PARTS = frozenset(("abl", "xbl", "xbl_config"))
+
+
 def check_release(r):
     """One qualified Boox release: a name, its signed release tag, the slots it was proven on, and [length, sha256]
-    for each image: "images" outside super (at least the kernel and the device tree), "logical" vendor and odm."""
+    for each image. "images" are the parts outside super the install compares byte for byte (at least the kernel and
+    the device tree); "logical" vendor and odm; "evidence_images" (optional) the bootloader chain, recorded but never
+    compared. The bootloader is never an "image": it would gate the match, which it must not."""
     if not isinstance(r, dict) or not all(isinstance(r.get(k), str) and r[k] for k in ("name", "tag")):
         raise ProfileError("a release lacks its name or tag")
     if not isinstance(r.get("suffixes"), list) or not r["suffixes"] or any(x not in ("_a", "_b") for x in r["suffixes"]):
@@ -177,8 +185,16 @@ def check_release(r):
         raise ProfileError(f"release {r['name']}: bad image list")
     if not isinstance(logical, dict) or set(logical) != {"vendor", "odm"} or not all(_pin(v) for v in logical.values()):
         raise ProfileError(f"release {r['name']}: vendor and odm must be pinned")
-    if "vbmeta" in images or set(images) & set(logical):
-        raise ProfileError(f"release {r['name']}: an image BookedOS replaces is pinned")
+    if "vbmeta" in images or set(images) & set(logical) or set(images) & BOOTLOADER_PARTS:
+        raise ProfileError(f"release {r['name']}: an image BookedOS replaces, or the bootloader, is pinned as a gate")
+    if any(k.endswith(("_a", "_b")) for k in images):
+        # images are keyed by base name (no slot suffix): the match reader adds the active suffix. A slot-qualified key
+        # would be looked up under a base the device never offers and refuse every tablet (installer 3.19).
+        # (evidence_images keys are held to the bare bootloader names just below, so they cannot carry a suffix.)
+        raise ProfileError(f"release {r['name']}: a pinned image name carries a slot suffix")
+    evid = r.get("evidence_images", {})
+    if not isinstance(evid, dict) or set(evid) - BOOTLOADER_PARTS or not all(_pin(v) for v in evid.values()):
+        raise ProfileError(f"release {r['name']}: evidence_images may pin only the bootloader chain")
     t = r.get("transform", "none")
     if t != "none":
         ok = (isinstance(t, dict) and isinstance(t.get("blockpatch"), list) and t["blockpatch"]

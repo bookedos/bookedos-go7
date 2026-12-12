@@ -59,7 +59,7 @@ if __name__ == "__main__":
     # wholedisk.py imports this module as "bookedos": one module, so its errors are this file's errors
     sys.modules.setdefault("bookedos", sys.modules[__name__])
 
-VERSION = "3.18"
+VERSION = "3.19"
 HERE = Path(__file__).resolve().parent
 # The kit a person downloads shows only the starters, README.md, backups and logs at its top; this file, the tests and
 # the payload sit in its installer-files folder. What the person keeps (backups, logs, the fetched loader, resume
@@ -596,8 +596,17 @@ def lock_words(blob: bytes) -> str:
 # What a locked tablet's owner is told, in every place the installer finds one: what was read, what this installer
 # does not do, and what it needs. Nothing about what Boox supports: that is not ours to state (review 2026-12-09).
 LOCKED_HELP = ("This installer never unlocks a bootloader, and nothing was changed.",
-               "Go 7s have been seen both unlocked and locked as they come out of the box.",
-               "It installs on an unlocked Go 7 that runs the Boox firmware this release names.")
+               "Go 7s have been seen both unlocked and locked as they come out of the box. BookedOS installs on an",
+               "unlocked Go 7 that runs the Boox firmware this release names.",
+               "",
+               "You can still Back up this tablet from the menu while it is locked; that only reads it.",
+               "",
+               "Unlocking is the owner's own step and it ERASES the tablet. What Install needs is the ordinary unlocked",
+               "state ('fastboot flashing unlock' after turning on OEM unlocking in Boox's Developer options); it does",
+               "not require the separate critical unlock. Some Go 7s that ship locked will not take the unlock command",
+               "at all until their bootloader has been modified first, over EDL: that is an advanced step, specific to",
+               "those units, with a real risk of bricking the tablet, and this installer does not do it for you.",
+               "Once the tablet reports its bootloader unlocked, start this installer again.")
 
 
 def vbmeta_flags(blob: bytes):

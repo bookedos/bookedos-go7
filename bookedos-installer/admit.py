@@ -167,10 +167,19 @@ def release_parts(release: dict) -> dict:
 def match_release(releases: list, ota: dict):
     """(every release whose every image is on the tablet byte for byte, None) or ([], (the nearest release, the images
     that differ from it)). `ota` is {image: {str(length): sha256 of that many bytes at the start of the running slot's
-    partition}}."""
+    partition}}. The bootloader chain (BOOTLOADER_PARTS) never decides a match: it is slot-specific and can differ
+    between slots and between units even when genuine (installer 3.19, a user's report: stock abl_a and abl_b differed
+    on one tablet, so the single pinned image can match only one of them; a tablet that otherwise qualifies but runs the
+    other slot was then refused for its bootloader alone). BookedOS never writes it, and it is
+    verified by the SoC at boot rather than by Boox's AVB here, so a host-side hash match could only gate on equality
+    with one captured unit's bytes and refused healthy ones. Its hash is kept as evidence (components.retained). The
+    install never writes the bootloader, so it cannot damage one, and Restore returns the tablet to its exact pre-install
+    state (it does not repair a bootloader that was already bad). A host hash pin never proved the tablet would boot;
+    only a successful first boot, which the install code checks on the tablet, does."""
     full, near = [], None
     for r in releases:
-        miss = sorted(b for b, (n, sha) in release_parts(r).items() if ota.get(b, {}).get(str(n)) != sha)
+        miss = sorted(b for b, (n, sha) in release_parts(r).items()
+                      if b not in BOOTLOADER_PARTS and ota.get(b, {}).get(str(n)) != sha)
         if not miss:
             full.append(r)
         elif near is None or len(miss) < len(near[1]):
@@ -303,7 +312,9 @@ def run(read, disk_bytes: int, profile: dict, payload_id: str, progress=lambda *
         if name in ("super", "userdata"):
             continue
         base = name[:-len(s)] if name.endswith(s) else ""
-        pins = lengths.get(base, ()) if base and base not in HASHED_LOGICAL else ()
+        # the bootloader chain is not compared against the release (see match_release); its whole-partition hash is still
+        # taken below and kept as evidence, and the live-vs-backup read-back still covers it
+        pins = lengths.get(base, ()) if base and base not in HASHED_LOGICAL and base not in BOOTLOADER_PARTS else ()
         whole, first = hashes_of(pr[name], by[name]["size"], pins)
         a.hashes[name] = whole
         if classes.get(name) in EVIDENCE_CLASSES:
@@ -344,14 +355,6 @@ def run(read, disk_bytes: int, profile: dict, payload_id: str, progress=lambda *
         a.refuse(f"this tablet's {', '.join(m + s for m in miss)} "
                  f"{'is' if len(miss) == 1 else 'are'} not the one{'' if len(miss) == 1 else 's'} {r['name']} ships; "
                  "nothing was changed. The log lists what was found so it can be checked")
-        if BOOTLOADER_PARTS & set(miss):
-            # 2026-12-06, a user's report: a bootloader from elsewhere had been written to unlock the tablet. It is never
-            # accepted (it is the code that checks everything else), and the way on is the owner's own copy of Boox's.
-            a.refuse(f"the bootloader files on slot {s[1:].upper()} are not the ones {r['name']} ships (another release's, a "
-                     "changed one or a damaged copy: the check cannot tell which). BookedOS is only installed beside "
-                     "exactly that bootloader. If you changed it yourself, the way back is a copy of that one partition "
-                     "taken from this tablet and this slot while it ran that release. Restore a backup in this installer "
-                     "does not do that")
     elif full and unsigned:
         a.refuse("Boox's signatures do not hold on this tablet and it does not run BookedOS (a damaged or changed system): "
                  "restore Boox's own system first; nothing was changed")

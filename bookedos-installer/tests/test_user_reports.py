@@ -281,17 +281,32 @@ class Capture(unittest.TestCase):
 class KnownFirmware(unittest.TestCase):
     """A tablet's firmware is known by the images Boox's update ships, each over its own length (the whole installs
     are in test_release_gate.py)."""
-    REL = {"name": "n", "tag": "t", "images": {"boot": [8, "b1"], "abl": [4, "a1"]}, "logical": {"vendor": [8, "v1"], "odm": [8, "o1"]}}
+    REL = {"name": "n", "tag": "t", "images": {"boot": [8, "b1"], "modem": [4, "m1"]}, "logical": {"vendor": [8, "v1"], "odm": [8, "o1"]}}
 
     def test_every_pinned_image_must_be_there(self):
-        ota = {"boot": {"8": "b1"}, "abl": {"4": "a1"}, "vendor": {"8": "v1"}, "odm": {"8": "o1"}}
+        ota = {"boot": {"8": "b1"}, "modem": {"4": "m1"}, "vendor": {"8": "v1"}, "odm": {"8": "o1"}}
         self.assertEqual(admit.match_release([self.REL], ota), ([self.REL], None))
-        for image, other in (("boot", {"8": "PATCHED"}), ("abl", {"4": "x"}), ("vendor", {"8": "v2"}), ("odm", {}),
-                             ("abl", {"8": "a1"})):                    # the right bytes over another length
+        for image, other in (("boot", {"8": "PATCHED"}), ("modem", {"4": "x"}), ("vendor", {"8": "v2"}), ("odm", {}),
+                             ("modem", {"8": "m1"})):                  # the right bytes over another length
             self.assertEqual(admit.match_release([self.REL], {**ota, image: other}), ([], (self.REL, [image])))
 
+    def test_the_bootloader_chain_never_decides_a_match(self):
+        """installer 3.19 (xevxx's report): a genuine Go 7's abl_a and abl_b differ, and an update writes the OTA's abl
+        to whichever slot it targets, so on such a unit the pinned bootloader need not equal the running slot. A release that also
+        pinned the bootloader as an image must still match when only the bootloader differs; the SoC verifies it, and
+        BookedOS never writes it."""
+        rel = {**self.REL, "images": {**self.REL["images"], "abl": [4, "a1"], "xbl": [6, "x1"]}}
+        ota = {"boot": {"8": "b1"}, "modem": {"4": "m1"}, "vendor": {"8": "v1"}, "odm": {"8": "o1"}}
+        # the bootloader is absent from the comparison (the real path, since it is never pinned as an image), or
+        # present but different (an old schema-2 profile): either way it is ignored
+        self.assertEqual(admit.match_release([rel], ota), ([rel], None))
+        self.assertEqual(admit.match_release([rel], {**ota, "abl": {"4": "DIFFERENT"}, "xbl": {"6": "DIFFERENT"}}),
+                         ([rel], None))
+        # a non-bootloader image that differs still refuses
+        self.assertEqual(admit.match_release([rel], {**ota, "boot": {"8": "DIFFERENT"}}), ([], (rel, ["boot"])))
+
     def test_releases_that_share_their_bytes_are_all_returned(self):
-        ota = {"boot": {"8": "b1"}, "abl": {"4": "a1"}, "vendor": {"8": "v1"}, "odm": {"8": "o1"}}
+        ota = {"boot": {"8": "b1"}, "modem": {"4": "m1"}, "vendor": {"8": "v1"}, "odm": {"8": "o1"}}
         later = {**self.REL, "name": "later", "tag": "t2"}
         for order in ([self.REL, later], [later, self.REL]):
             self.assertEqual(admit.match_release(order, ota), (order, None))

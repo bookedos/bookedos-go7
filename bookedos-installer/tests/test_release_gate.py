@@ -110,6 +110,26 @@ class HealthyTabletsInstall(Gate):
         they are, so they decide nothing."""
         self.installs(*S.stock("_a", tails=5), "_a")
 
+    def test_a_genuine_bootloader_the_profile_did_not_pin(self):
+        """installer 3.19 (xevxx's report, 2026-12-06): a healthy Go 7 whose running-slot abl and xbl are not the exact
+        bytes this profile pins. On a real tablet abl_a and abl_b differ, and an update writes the OTA's abl to the slot
+        it targets, so on such a unit the pin need not equal the running slot; until 3.19 that slot was refused for its bootloader. The
+        SoC verifies the bootloader and BookedOS never writes it, so a difference there must not refuse the tablet."""
+        disk, where = S.stock("_a")
+        disk.write(where["abl_a"][0], S.sample(S.OTA_SIZE["abl"], 424242))     # a genuine-but-different bootloader
+        disk.write(where["xbl_a"][0], S.sample(S.OTA_SIZE["xbl"], 515151))
+        ui = self.installs(disk, where, "_a")
+        self.assertIn("firmware known: Onyx 4.3.1 (2026-11-13), slot A", "\n".join(ui.lines))
+
+    def test_an_unlocked_tablet_with_a_patched_bootloader(self):
+        """The same owner-authorized unlock path xevxx used: a modified abl was flashed to the running slot to unlock
+        the tablet. BookedOS does not write abl and cannot vouch for it, so it installs beside whatever bootloader the
+        owner has; the patched abl is recorded in the log as evidence, not compared."""
+        disk, where = S.stock("_b")
+        patched = b"\x7fELF" + S.sample(S.OTA_SIZE["abl"] - 4, 999)            # an ELF-shaped, non-Boox bootloader
+        disk.write(where["abl_b"][0], patched)
+        self.installs(disk, where, "_b")
+
     def test_a_smaller_storage_chip(self):
         """2026-12-03, a user's tablet: a storage chip 8 MiB smaller, userdata shorter to match."""
         ref, where = S.stock("_a")
@@ -425,11 +445,14 @@ class OnlyWhatIsSafeIsWritten(Gate):
         self.flip(disk, where["boot_a"][0] + 1000)
         self.refused(disk, where, "_a", "boot_a does not match Boox's signature")
 
-    def test_a_changed_bootloader_inside_its_image(self):
-        """abl is in the update package but under no signature this installer can check: its bytes are pinned."""
+    def test_a_changed_bootloader_does_not_refuse(self):
+        """installer 3.19: abl is in the update package but under no signature this installer can check, it is slot- and
+        unit-specific, and BookedOS never writes it. A change inside its image no longer refuses the tablet; the SoC's
+        own secure boot is what vouches for the bootloader. Its hash is kept as evidence, not as a gate."""
         disk, where = S.stock("_a")
         self.flip(disk, where["abl_a"][0] + S.OTA_SIZE["abl"] - 1)
-        self.refused(disk, where, "_a", ["abl_a", "not the one Onyx 4.3.1 (2026-11-13) ships"])
+        got, ui, _ = self.install(disk, where, "_a")
+        self.assertEqual(got, "verified", "\n".join(ui.lines[-12:]))
 
     def test_the_byte_after_the_bootloader_image_decides_nothing(self):
         disk, where = S.stock("_a")
@@ -477,18 +500,39 @@ class OnlyWhatIsSafeIsWritten(Gate):
         ui = self.refused(disk, where, "_a", "bootloader is locked")
         self.assertIn("still locked", "\n".join(ui.lines))
 
-    def test_a_bootloader_that_is_not_boox_s_is_refused_with_the_way_back(self):
-        """2026-12-06, a user's report: another bootloader had been written to unlock the tablet. Never accepted, on
-        either slot's copy that runs; the words name the partition and the owner's own backup."""
-        for suffix in ("_a", "_b"):
+    def test_a_bootloader_that_is_not_boox_s_installs_and_is_recorded_as_evidence(self):
+        """installer 3.19 (xevxx's report): a bootloader that was changed to unlock the tablet. BookedOS does not write
+        the bootloader and cannot vouch for it (the SoC does), so it is admitted on either slot's copy that runs, and
+        the bootloader's hash goes into the firmware-identity log as evidence rather than being used to refuse."""
+        import hashlib
+        for suffix in ("_a", "_b"):                                # admission only (no backup is made), both slots
             with self.subTest(suffix):
                 disk, where = S.stock(suffix)
                 self.flip(disk, where["abl" + suffix][0] + 64)
-                ui = self.refused(disk, where, suffix, ["abl" + suffix + " is not the one", "bootloader files on slot " + suffix[1:].upper()])
-                self.assertIn("taken from this tablet and this slot", " | ".join(ui.bads))
-                self.assertIn("does not do that", " | ".join(ui.bads))
-                self.assertIn("abl" + suffix + " is not the one", ui.bads[-1])      # the last word still names the file
-                shutil.rmtree(self.td / "backups", ignore_errors=True)
+                img, man = self.kit(where, disk.size)
+                prof = devprofile.load((img / "go7-profile.json").read_bytes(), {KID: DER})
+                a = admit.run(disk.read, disk.size, prof, man["payload_id"])
+                self.assertTrue(a.admitted, "; ".join(a.refusals))
+                # the evidence is the real whole-partition SHA-256 of the running slot's bootloader, not a stale or
+                # opposite-slot value: compare against an independent hash of the actual bytes
+                o, z = where["abl" + suffix]
+                want = hashlib.sha256(disk.read(o, z)).hexdigest()
+                self.assertEqual(a.components["retained"]["abl<s>"], want)
+                self.assertEqual(a.hashes["abl" + suffix], want)
+                self.assertNotIn("xbl_a" if suffix == "_b" else "xbl_b", a.components["retained"])  # only the active slot
+        # a bootloader byte that reads differently live and in the backup must still be caught before any write: the
+        # whole-partition hash is what the install compares (anyfw: b.hashes != a.hashes), so it changes with abl
+        disk, where = S.stock("_a")
+        img, man = self.kit(where, disk.size)
+        prof = devprofile.load((img / "go7-profile.json").read_bytes(), {KID: DER})
+        before = admit.run(disk.read, disk.size, prof, man["payload_id"]).hashes["abl_a"]
+        self.flip(disk, where["abl_a"][0] + 64)
+        after = admit.run(disk.read, disk.size, prof, man["payload_id"]).hashes["abl_a"]
+        self.assertNotEqual(before, after)
+        # and a whole install goes through with a changed bootloader
+        disk, where = S.stock("_a")
+        self.flip(disk, where["abl_a"][0] + 64)
+        self.installs(disk, where, "_a")
 
     def test_the_other_slot_s_bootloader_decides_nothing(self):
         """The slot that is not running often holds an older release (the report's two slots differed): not a refusal."""
@@ -846,6 +890,35 @@ class OnlyWhatIsSafeIsWritten(Gate):
         self.assertEqual((got, sess.writes), ("", 0), "\n".join(ui.lines[-8:]))
         self.assertIn("did not read the same twice", " | ".join(ui.bads))
 
+    def test_a_bootloader_that_reads_differently_in_the_backup_stops_before_any_write(self):
+        """installer 3.19: the bootloader is evidence, not a gate, but its hash is still compared
+        live-versus-backup (it is in both a.hashes and components.retained), so a bootloader byte that reads one way
+        live and another in the backup must stop the Install with zero writes. This exercises that refusal through the
+        real Install path. The evidence-hash difference trips the components-coherence guard before the hashes one."""
+        disk, where = S.stock("_a")
+        off = where["abl_a"][0] + 64
+
+        class Flips(S.Session):
+            seen = 0
+
+            def read(self, o, n):
+                data = super().read(o, n)
+                if o <= off < o + n:
+                    Flips.seen += 1
+                    if Flips.seen > 1:                           # every read after the first flips one bootloader byte
+                        data = bytearray(data)
+                        data[off - o] ^= 1
+                        data = bytes(data)
+                return data
+        img, self.man = self.kit(where, disk.size)
+        sess = Flips(disk)
+        ui = S.Ui(code=lambda: "")
+        got = anyfw.Install(S.Env(), ui, S.Edl(), img, self.td / "backups", {KID: DER}, None, "", 0, 0, "gate",
+                            session_factory=S.connect(sess), confirmed=True).run()
+        self.assertEqual((got, sess.writes), ("", 0), "\n".join(ui.lines[-8:]))
+        bads = " | ".join(ui.bads)
+        self.assertTrue("did not read the same twice" in bads or "does not show the same firmware" in bads, bads)
+
     def test_a_tablet_with_another_partition_table(self):
         ref, where = S.stock("_a")
         img, _ = self.kit(where, ref.size)
@@ -912,7 +985,9 @@ class TheShippedProfile(unittest.TestCase):
         r431 = [r for r in prof["releases"] if r["tag"] == S.TAG]
         self.assertEqual(len(r431), 1, "Boox 4.3.1 is not in the profile")
         self.assertEqual(set(r431[0]["suffixes"]), {"_a", "_b"})
-        self.assertEqual(set(r431[0]["images"]), {"abl", "boot", "dtbo", "modem", "recovery", "vbmeta_system", "xbl"})
+        # installer 3.19: the bootloader chain is evidence, not a gated image (see admit.match_release)
+        self.assertEqual(set(r431[0]["images"]), {"boot", "dtbo", "modem", "recovery", "vbmeta_system"})
+        self.assertEqual(set(r431[0].get("evidence_images", {})), {"abl", "xbl"})
 
 
 class FieldReports(unittest.TestCase):
