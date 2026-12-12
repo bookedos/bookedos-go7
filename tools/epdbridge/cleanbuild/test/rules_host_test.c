@@ -326,6 +326,18 @@ int main(void) {
     CHECK("manual: a rotation's repaint is a partial", repaint_soft(1, 0, 0));
     CHECK("manual: a wake's, and one asked for or owed, is a full one", !repaint_soft(1, 1, 0) && !repaint_soft(1, 0, 1));
     CHECK("not manual: every whole-screen repaint is a full one, as before", !repaint_soft(0, 0, 0) && !repaint_soft(0, 1, 1));
+    /* volume_keys (2026-12-11, bookedos-go7#6): Kindle and Mihon turn pages on the volume keys, so the rocker's keys go to them */
+    { char vk[4][96]; int va[4]; int nv = 0;
+      CHECK("Kindle keeps its volume keys (no panel)", volume_keys_to_app("com.amazon.kindle", vk, va, nv));
+      CHECK("Mihon keeps its volume keys, its preview build too", volume_keys_to_app("app.mihon", vk, va, nv) && volume_keys_to_app("app.mihon.dev", vk, va, nv));
+      CHECK("an app not on the list gets our volume panel, as before", !volume_keys_to_app("com.android.settings", vk, va, nv));
+      CHECK("no app in front: the panel", !volume_keys_to_app("", vk, va, nv) && !volume_keys_to_app(NULL, vk, va, nv));
+      snprintf(vk[nv], 96, "com.example.manga"); va[nv++] = 1;
+      CHECK("volume_keys=<pkg> adds an app", volume_keys_to_app("com.example.manga", vk, va, nv));
+      snprintf(vk[nv], 96, "com.amazon.kindle"); va[nv++] = 0;
+      CHECK("volume_keys=<pkg>:panel gives a built-in app back to the panel", !volume_keys_to_app("com.amazon.kindle", vk, va, nv));
+      snprintf(vk[nv], 96, "com.amazon.kindle"); va[nv++] = 1;
+      CHECK("the last line for a package wins", volume_keys_to_app("com.amazon.kindle", vk, va, nv)); }
     printf("%d cases, %d failed\n", cases, fails);
     return fails ? 1 : 0;
 }

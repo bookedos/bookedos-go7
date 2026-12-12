@@ -4144,6 +4144,33 @@ static int uinput_fd = -1, touch_locked = 0, adjust_mode = 0, ime_was_up = 0;
    VolumeActivity (Media, Alarm, Notifications; no call or ring volume) instead of SystemUI's dialog,
    which this build cannot edit. While that panel is in front the rocker keys go to it directly. */
 static int cfg_volume_panel = 1, volume_mode = 0;
+/* HOSTTEST BEGIN volume_keys_pure */
+/* key volume_keys (2026-12-11, bookedos-go7#6, 1.1.9: "pressing the volume keys turns pages in both Mihon and Kindle, the
+   volume keys do not turn pages in either app, even with the option enabled"): with volume_panel on, the first press in an
+   app without button rules opened our VolumeActivity in front of it and the key itself never reached the app, so a
+   reader's own "volume keys turn pages" option could never see one. For the readers below, the rocker is the stock rocker
+   again, key down and key up straight to the app: with the app's option on it turns the page, with it off Android changes
+   the volume with its own dialog, as on a stock device. config volume_keys=<pkg>[:app] adds an app, volume_keys=<pkg>:panel
+   gives one back to our panel; the last line for a package wins over the built-in list. */
+static const char *volume_keys_builtin[] = {
+    "com.amazon.kindle",                                                   /* Kindle: Settings > Reading > volume controls */
+    "app.mihon", "app.mihon.dev", "app.mihon.debug",                       /* Mihon: Settings > Reader > volume keys */
+    "eu.kanade.tachiyomi", "eu.kanade.tachiyomi.sy", "eu.kanade.tachiyomi.j2k", "app.komikku",   /* its forks, the same setting */
+    "org.koreader.launcher", "org.koreader.launcher.fdroid",
+    "com.flyersoft.moonreader", "com.flyersoft.moonreaderp",
+    "org.readera", "org.readera.premium",
+    "com.foobnix.pdf.reader", "com.foobnix.pro.pdf.reader",
+    "com.kobobooks.android",
+};
+/* 1: the rocker's keys go to [pkg] itself (no volume panel); 0: our volume panel as configured */
+static int volume_keys_to_app(const char *pkg, char (*cfg_pkgs)[96], const int *cfg_app, int n_cfg) {
+    if (!pkg || !pkg[0]) return 0;
+    for (int i = n_cfg - 1; i >= 0; i--) if (!strcmp(cfg_pkgs[i], pkg)) return cfg_app[i] ? 1 : 0;
+    for (unsigned i = 0; i < sizeof volume_keys_builtin / sizeof *volume_keys_builtin; i++) if (!strcmp(pkg, volume_keys_builtin[i])) return 1;
+    return 0;
+}
+/* HOSTTEST END volume_keys_pure */
+static char volume_keys_pkgs[32][96]; static int volume_keys_app[32]; static int n_volume_keys = 0;
 static double deferred_full_at = 0, last_page_action = 0, recheck_until = 0; static unsigned long fbc_ino_current = 0;
 static char btn_fg_pkg[128] = "";
 static void btn_log(const char *line); static void state_write(void); static void touch_lock_set(int on, const char *why); static void page_hold(double t);
@@ -4293,6 +4320,7 @@ static void parse_conf(const char *path) {
         else if (!strcmp(k, "btn_min_gap_ms")) cfg_btn_min_gap_ms = atoi(v);
         else if (!strcmp(k, "clean_after_ime")) cfg_clean_after_ime = atoi(v);
         else if (!strcmp(k, "volume_panel")) cfg_volume_panel = atoi(v) ? 1 : 0;
+        else if (!strcmp(k, "volume_keys")) { if (n_volume_keys < 32 && v[0]) { char *c = strrchr(v, ':'); int app = !(c && !strcmp(c + 1, "panel")); int len = (c && (!strcmp(c + 1, "panel") || !strcmp(c + 1, "app"))) ? (int)(c - v) : (int)strlen(v); snprintf(volume_keys_pkgs[n_volume_keys], 96, "%.*s", len, v); volume_keys_app[n_volume_keys++] = app; } }
         else if (!strcmp(k, "page_key")) { char *c = strrchr(v, ':'); if (c && n_page_key < 32) { int kind = !strcmp(c + 1, "dpad") ? 1 : !strcmp(c + 1, "space") ? 2 : 0; snprintf(page_key_pkgs[n_page_key], 96, "%.*s", (int)(c - v), v); page_key_kind[n_page_key++] = kind; } }
         else if (!strcmp(k, "drag")) { char *c = strrchr(v, ':'); if (c && !strcmp(c + 1, "settle") && n_drag_settle < 32) snprintf(drag_settle_pkgs[n_drag_settle++], 96, "%.*s", (int)(c - v), v); }
         else if (!strcmp(k, "page_hold_ms")) { cfg_page_hold_ms = atoi(v); if (cfg_page_hold_ms < 0) cfg_page_hold_ms = 0; if (cfg_page_hold_ms > 800) cfg_page_hold_ms = 800; }
@@ -4611,7 +4639,7 @@ static void load_conf(void) {
        screen, and resetting on that wiped every stroke's samples immediately after the stroke. */
     if (ovr_changed) { lat_n = 0; lat_i = 0; loop_n = 0; loop_i = 0; dbg_syn = 0; dbg_sent = 0; pen_fast_wake = 0; first_n = 0; first_i = 0; hover_warm = 0; syn_dropped = 0; fb_stale = 0; fb_remaps = 0; fb_hits = 0; plot_held = 0; memset(sec_max, 0, sizeof sec_max); }
     conf_mtime = st.st_mtime; conf_mtime_ns = (long)st.st_mtim.tv_nsec; conf_size = st.st_size; ovr_mtime = ovr_now; ovr_mtime_ns = ovr_ns; ovr_size = ovr_sz; conf_changed_at = now();
-    n_app_modes = 0; n_draw_apps = 0; n_btn_rules = 0; cfg_btn_hold_ms = 600; cfg_btn_repeat_delay_ms = 500; cfg_btn_repeat_ms = 250; cfg_btn_reverse = 0; cfg_btn_follow_rotation = 1; cfg_btn_guard_ms = 0; cfg_btn_double = 0; cfg_btn_double_ms = 250; cfg_clean_after_ime = 1; cfg_page_hold_ms = 300; n_drag_settle = 0; cfg_volume_panel = 1; n_page_key = 0;
+    n_app_modes = 0; n_draw_apps = 0; n_btn_rules = 0; cfg_btn_hold_ms = 600; cfg_btn_repeat_delay_ms = 500; cfg_btn_repeat_ms = 250; cfg_btn_reverse = 0; cfg_btn_follow_rotation = 1; cfg_btn_guard_ms = 0; cfg_btn_double = 0; cfg_btn_double_ms = 250; cfg_clean_after_ime = 1; cfg_page_hold_ms = 300; n_drag_settle = 0; cfg_volume_panel = 1; n_volume_keys = 0; n_page_key = 0;
     int prev_adb_root = cfg_adb_root; cfg_adb_root = 1;   /* default on: a removed key means root again */
     switch_quiet_ms = 1000;   /* a removed key means the default */
     scroll_finish_ms = 0;
@@ -5759,7 +5787,7 @@ static void btn_event(int which, int value, double t) {
            it comes up, through the virtual keyboard, so Android's own volume repeat and long-press work */
         int flip = cfg_btn_reverse ^ (cfg_btn_follow_rotation && cur_rotation == 2);
         int up = !strcmp(act_t, "vol_up") ^ flip; int code = up ? KEY_VOLUMEUP : KEY_VOLUMEDOWN;
-        if (cfg_volume_panel && !volume_mode && !in_keyguard) {
+        if (cfg_volume_panel && !volume_mode && !in_keyguard && !volume_keys_to_app(btn_fg_pkg, volume_keys_pkgs, volume_keys_app, n_volume_keys)) {
             /* our panel is not up yet: open it with this press, and let it own the keys from then on */
             if (value == 1) { btn[which].down = 1; btn[which].down_at = t; btn[which].consumed = 1; btn[which].pt_code = 0;
                 char c[200]; snprintf(c, sizeof c, "/system/bin/am start -n com.bookedos.epdsettings/.VolumeActivity --ei dir %d >/dev/null 2>&1 &", up ? 1 : -1); system(c);

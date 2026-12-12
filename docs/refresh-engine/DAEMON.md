@@ -731,6 +731,7 @@ These are behaviours an adaptive layer would trip over. Each one is cited again 
 | `btn_min_gap_ms` | 350 | **S** (not in the reset list) |
 | `clean_after_ime` | 1 | R |
 | `volume_panel` | 1 | R |
+| `volume_keys` (`<pkg>[:app\|panel]`) | built-in readers (Kindle, Mihon, Tachiyomi forks, KOReader, Moon+, ReadEra, Librera, Kobo) | R |
 | `page_key` | — | R |
 | `page_hold_ms` | 300 | R |
 | `reader_btn_pref` | 1 | R |
