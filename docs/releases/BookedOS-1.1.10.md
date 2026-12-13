@@ -1,6 +1,6 @@
 # BookedOS 1.1.10 for the Boox Go 7
 
-Build 2026121201, LineageOS 24 base (Android 17), no Google. Installer 3.19. Built 2026-12-12.
+Build 2026121201, LineageOS 24 base (Android 17), no Google. Installer 3.20. Built 2026-12-12.
 
 Kit: `go7-bookedos-1.1.10-installer.zip`, KIT_SIZE bytes,
 sha256 `KIT_SHA`. Download it from the
@@ -27,6 +27,11 @@ of the box, and the installer stops on a locked one without changing anything.
   stopping", because BookedOS has no gallery app and nothing answered the request.
 - Any app that asks for a picture or a video from a gallery now gets the photo picker.
 - System update: when an update cannot be kept and the device goes back, the page says what the device found.
+- Installer 3.20:
+  - After switching the device into install mode, the installer stops the USB debugging connection it opened. Left
+    running, it asked the new system "Allow USB debugging?" at its first start, the setup screen waited behind that
+    question, and the check code said the start was not well.
+  - Everything in installer 3.19, below.
 - Installer 3.19:
   - A genuine Go 7 is no longer refused for its bootloader files. They can differ between the two system slots and
     between units even when untouched, and BookedOS never writes them, so the installer records them in the log

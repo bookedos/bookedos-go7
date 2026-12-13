@@ -59,7 +59,7 @@ if __name__ == "__main__":
     # wholedisk.py imports this module as "bookedos": one module, so its errors are this file's errors
     sys.modules.setdefault("bookedos", sys.modules[__name__])
 
-VERSION = "3.19"
+VERSION = "3.20"
 HERE = Path(__file__).resolve().parent
 # The kit a person downloads shows only the starters, README.md, backups and logs at its top; this file, the tests and
 # the payload sit in its installer-files folder. What the person keeps (backups, logs, the fetched loader, resume
@@ -1393,11 +1393,21 @@ class Edl:
         if not p:
             self.no_adb = True   # asked once and declined (or no network): the cable steps remain
             return ""
+        self.adb_started = True
         try:
             r = subprocess.run([str(p)] + list(args), capture_output=True, text=True, timeout=timeout)
         except (OSError, subprocess.TimeoutExpired):
             return ""
         return (r.stdout + r.stderr).replace("\r", "")
+
+    def adb_stop(self):
+        """Stops the adb server the look for the device started (3.20). Left running, it greets the freshly written
+        system at its first start with "Allow USB debugging?", and Android does not start the setup screen behind that
+        question, so BookedOS's own first-start check found no home screen running and its check code said not well
+        (clean-room install 2026-12-12)."""
+        if getattr(self, "adb_started", False) or self.adb_runner:
+            self._adb("kill-server", timeout=20)
+            self.adb_started = False
 
     def adb_to_edl(self) -> str:
         """'sent' when the device was told to restart into EDL mode; else 'unauthorized', 'many', 'other', 'refused'
@@ -1429,6 +1439,12 @@ class Edl:
         return "sent"
 
     def wait(self, timeout=1800, cable_after=90) -> bool:
+        try:
+            return self._wait(timeout, cable_after)
+        finally:
+            self.adb_stop()
+
+    def _wait(self, timeout, cable_after) -> bool:
         ui = self.ui
         ui.head("Connect the device")
         ui.say(ADB_STEPS)

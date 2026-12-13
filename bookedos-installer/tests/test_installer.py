@@ -1165,6 +1165,34 @@ class AdbIntoEdl(unittest.TestCase):
             B.time.sleep = real
         self.assertFalse([c for c in calls if "reboot" in c])
 
+    def test_the_adb_server_is_stopped_once_the_device_is_in_edl_mode(self):
+        """3.20 (clean-room install 2026-12-12): the adb server left running asked the freshly written system "Allow USB
+        debugging?" at its first start; behind that question Android never started the setup screen, and BookedOS's own
+        check said the home screen was not running. The wait stops the server however it ends."""
+        ui = Quiet()
+        e, calls = self.edl(ui, "List of devices attached\nGO7\tdevice\n",
+                            [{"adb": ["2207:0006"]}, {"edl": True, "edl_access": True}])
+        ui.log = lambda *_: None
+        real, B.time.sleep = B.time.sleep, lambda *_: None
+        try:
+            self.assertTrue(e.wait(timeout=60, cable_after=99))
+        finally:
+            B.time.sleep = real
+        self.assertTrue([c for c in calls if "reboot" in c])
+        self.assertEqual(calls[-1], ["kill-server"])
+
+    def test_the_adb_server_is_stopped_when_the_wait_gives_up(self):
+        ui = Quiet()
+        e, calls = self.edl(ui, "List of devices attached\nGO7\tunauthorized\n", [{"adb": ["2207:0006"]}])
+        ticks = iter([0, 0, 0.01, 0.02, 0.03, 9, 9, 9, 9, 9])
+        real, B.time.sleep = B.time.sleep, lambda *_: None
+        try:
+            with mock.patch.object(B.time, "time", side_effect=lambda: next(ticks, 9)):
+                self.assertFalse(e.wait(timeout=1, cable_after=99))
+        finally:
+            B.time.sleep = real
+        self.assertEqual(calls[-1], ["kill-server"])
+
     def test_an_allowed_device_beside_an_offline_one_is_never_restarted(self):
         """Review 2026-12-09: the Go 7 may be the entry adb lists as offline, and the allowed one another reader."""
         ui = Quiet()
