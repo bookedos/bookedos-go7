@@ -2,8 +2,8 @@
 
 Build 2026121201, LineageOS 24 base (Android 17), no Google. Installer 3.20. Built 2026-12-12.
 
-Kit: `go7-bookedos-1.1.10-installer.zip`, KIT_SIZE bytes,
-sha256 `KIT_SHA`. Download it from the
+Kit: `go7-bookedos-1.1.10-installer.zip`, 1,188,805,076 bytes,
+sha256 `946b35ff00d4dfab0a16deaf8c0ac3f49098f295b4d1afa496836e89727f38cb`. Download it from the
 [install page](https://bookedos.dev/install/go-7/).
 
 A device that already runs BookedOS gets 1.1.10 from Settings > System update.

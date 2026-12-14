@@ -45,11 +45,17 @@ def public_der(key_pem: Path) -> bytes:
     return openssl("pkey", "-in", str(key_pem), "-pubout", "-outform", "DER")
 
 
-def sign(text: str, key_pem: Path) -> dict:
+def sign_raw(text: str, key_pem: Path) -> dict:
+    """The key id and the signature over the UTF-8 text (a profile, or the installer's update note)."""
     pub = public_der(key_pem)
     sig = openssl("dgst", "-sha256", "-sign", str(key_pem), data=text.encode())
-    kid = devprofile.key_id(pub)
-    env = {"profile": text, "key": kid, "signature": base64.b64encode(sig).decode()}
+    return {"key": devprofile.key_id(pub), "signature": base64.b64encode(sig).decode()}
+
+
+def sign(text: str, key_pem: Path) -> dict:
+    s = sign_raw(text, key_pem)
+    pub, kid = public_der(key_pem), s["key"]
+    env = {"profile": text, "key": kid, "signature": s["signature"]}
     # the installer's own verifier must accept it: a public profile with the keys the installer pins (a profile signed
     # with any other key would pass a check against its own signer and be refused by every installer)
     bound = json.loads(text).get("bound_unit")

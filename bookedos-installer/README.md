@@ -145,6 +145,10 @@ only onto the device it was taken from: the personal data is encrypted by the de
 - `installer-files/`: everything below.
 - `bookedos.py`: the installer. `wholedisk.py`: the whole-tablet backup and restore it uses
   (it also runs on its own: `python3 wholedisk.py backup <folder>`, `restore <folder>`).
+- At start the installer looks for a newer version of itself at ota.bookedos.dev. When one is out for this
+  same kit, it fetches the new installer code, checks every file against a note signed with BookedOS's pinned
+  key, keeps the old files in `.state/`, and starts the new one. When the newer one needs a newer kit, it
+  says so and carries on. No connection changes nothing. `--no-update-check` skips the look.
 - The device loader the EDL tool needs is not in the folder: on first start the installer fetches it (asking
   first) from B. Kerler's public loader collection at a fixed commit, keeps it in `.tools/` only if its SHA-256
   matches, or uses a copy with that SHA-256 put in this folder.

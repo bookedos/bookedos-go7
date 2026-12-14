@@ -59,7 +59,7 @@ if __name__ == "__main__":
     # wholedisk.py imports this module as "bookedos": one module, so its errors are this file's errors
     sys.modules.setdefault("bookedos", sys.modules[__name__])
 
-VERSION = "3.20"
+VERSION = "3.21"
 HERE = Path(__file__).resolve().parent
 # The kit a person downloads shows only the starters, README.md, backups and logs at its top; this file, the tests and
 # the payload sit in its installer-files folder. What the person keeps (backups, logs, the fetched loader, resume
@@ -3512,6 +3512,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="BookedOS installer for the Boox Go 7")
     ap.add_argument("--dry-run", action="store_true", help="every job against a pretend device; nothing real is touched")
     ap.add_argument("--no-colour", action="store_true")
+    ap.add_argument("--no-update-check", action="store_true", help="do not look for a newer installer at start")
     args = ap.parse_args(argv)
     log_path = LOGS / f"session-{time.strftime('%Y%m%d-%H%M%S')}.log"
     ui = Ui(colour=False if args.no_colour else None, log_path=log_path)
@@ -3528,6 +3529,13 @@ def main(argv=None) -> int:
     if not lock.acquire():
         ui.bad("another BookedOS installer window is already running; use that one (or close it first)")
         return 1
+    if not args.dry_run and not args.no_update_check:
+        import selfupdate
+        if selfupdate.check(ui, VERSION, HERE, STATE, PAYLOAD, profile_keys()[0]):
+            lock.release()
+            ui.close()
+            return subprocess.call([sys.executable, "-I", "-W", "ignore", str(HERE / "bookedos.py"), *argv, "--no-update-check"],
+                                   cwd=str(HERE))
     try:
         if args.dry_run:
             with tempfile.TemporaryDirectory() as td:
