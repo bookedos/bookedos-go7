@@ -363,7 +363,14 @@ CP4A_INPUTS = f"{BASE}/downloads/gsi/cp4a-inputs-20261114"
 # 2026-12-12: epdbridge 844866f5260a, EpdSettings 7610aaa7cf8b (0.1.19): the stock 4.3.1 refresh modes (Regal / HD / Speed) are the
 # default, the earlier refreshes behind Settings > Refresh > Experimental refreshes (design notes kept privately,
 # checked on the Go 7). Were f5ebc87d92da, c8e22bc6f4b8.
-CP4A_INPUT_PINS = {"epdbridge": "844866f5260a", "EpdSettings.apk": "7610aaa7cf8b", "BookedKeyboard.apk": "66033a20157d",
+# 2026-12-14: epdbridge 2fdd49c2f6b7: keeps Chromium's command-line switch for Java renderers in place
+# (/data/local/tmp/chrome-command-line plus debug_app); Brave 1.101 ignored the cached pref and showed blank pages. Was 844866f5260a.
+# 2026-12-14b: epdbridge bdfa196af783: every volume button press and hold is a step on our panel (am start VolumeActivity
+# --ei dir); no raw volume key reaches Android, which drew its own dialog when our panel closed on its timer as a press
+# arrived. Was 2fdd49c2f6b7.
+# 2026-12-14c: epdbridge 6bfb8b943a5d, EpdSettings 77578215cca6 (0.1.20): Regal offered to system apps too (the owner:
+# "give all three"; stock 4.3.1 gave them HD and Speed only). Were bdfa196af783, 7610aaa7cf8b.
+CP4A_INPUT_PINS = {"epdbridge": "6bfb8b943a5d", "EpdSettings.apk": "77578215cca6", "BookedKeyboard.apk": "66033a20157d",
                    "BookedReader.apk": "9004003255e5",   # 2026-11-18: Status Line Options rebuilt (was 4300cc186578).   # 2026-11-17b: the contents show a bookmark on the chapter holding it, Libby and local books (was d5370cc315f7). 2026-11-17: Libby contents list the chapters inside a file (The Curious Incident), chapter numbers told from numbered lists by their markup (was 2a1a57f86316). 2026-11-16: Libby covers fetched after linking, Jump to bookmark from the first look (was bd3e202a75fc). 2026-11-14: Libby footnotes, menu X, Text sheet X, menu paint then clean, shelf return + open end on the dark table, covers deep-cleaned row by row
                    "BookedNotes.apk": "459d75fd1129",   # 2026-11-14: dark notes, finished-stroke picture, undo/erase pictures; lasso pen-down fast update, dotted lasso icon
                    "BookedClock.apk": "d030a415f399",   # 2026-11-14: the themed (dock) icon without its box, as are E-Ink Settings, reader and notes

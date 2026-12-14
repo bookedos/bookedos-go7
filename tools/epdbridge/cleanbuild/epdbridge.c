@@ -4263,15 +4263,14 @@ enum { STOCK_NEXT_REGAL = 1, STOCK_NEXT_GC16 = 2 };
 #define STOCK_FLAG_DITHER 0x2000
 #define STOCK_FLAG_FULLGC 0x1000
 
-/* The mode for an app: its own rule if it may have it, else its class default. Regal is offered to other apps only, so
-   a Regal rule on a system app (or on an app not classified yet) is not honoured. Unknown runs HD: the safe choice for
+/* The mode for an app: its own rule, else its class default. Stock 4.3.1 offers Regal to other apps only; BookedOS offers it
+   to system apps too since 2026-12-14 (the owner: "give all three"). Unknown runs HD: the safe choice for
    a preinstalled app read before its class is known, and never Speed's residue on a system screen; an app's own rule waits
    for the class too. */
 static int stock_resolve(int cls, int rule, int sys_default, int other_default) {
     if (cls == STOCK_CLASS_UNKNOWN) return 0;   /* STOCK_HD, whatever the rule says, until the class is known (R2.3) */
-    if (rule == 1 /* STOCK_REGAL */ && cls != STOCK_CLASS_OTHER) rule = -1;
     if (rule >= 0) return rule;
-    if (cls == STOCK_CLASS_SYSTEM) return sys_default == 1 ? 0 : sys_default;
+    if (cls == STOCK_CLASS_SYSTEM) return sys_default;
     if (cls == STOCK_CLASS_OTHER) return other_default;
     return 0;   /* STOCK_HD */
 }
@@ -4480,7 +4479,7 @@ static void parse_conf(const char *path) {
             char *end = NULL; long num = strtol(vs, &end, 10); int isnum = *vs && end && !*end;
             if (!strcmp(k, "refresh_profile")) { cfg_refresh_experimental = !strcmp(vs, "experimental"); if (strstr(path, "epd.override")) stock_forced = 1; }   /* anything else, stock */
             else if (!strcmp(k, "stock_regal16")) { if (isnum) stock_regal16 = num != 0; }
-            else if (!strcmp(k, "stock_system")) { int m = stock_from_name(vs); if (m == STOCK_HD || m == STOCK_SPEED) cfg_stock_system = m; }   /* stock offers system apps no Regal */
+            else if (!strcmp(k, "stock_system")) { int m = stock_from_name(vs); if (m == STOCK_HD || m == STOCK_SPEED || m == STOCK_REGAL) cfg_stock_system = m; }   /* Regal too since 2026-12-14 (stock: HD, Speed) */
             else if (!strcmp(k, "stock_other")) { int m = stock_from_name(vs); if (m != STOCK_UNSET) cfg_stock_other = m; }
             else if (!strcmp(k, "stock_gc_taps")) { if (isnum) cfg_stock_gc_taps = num < 0 ? 0 : num > 50 ? 50 : (int)num; }
             else if (!strcmp(k, "stock_drag_speed")) { if (isnum) cfg_stock_drag_speed = num != 0; else if (*vs) cfg_stock_drag_speed = 1; }   /* the app: anything but 0 is on */
@@ -5707,7 +5706,12 @@ static void sleep_tick(double t) { SECT("sleep_tick");
    State for the app: APP_DIR/state (fg, class, touch_lock, cold, warm, adjust); APP_DIR/btn_log
    (one line per press: what was detected, what was delivered). */
 #include <linux/uinput.h>
-static struct { int down; double down_at; int hold_fired; int repeats; double next_repeat; int consumed; double last_tap; int tap_pending; int pt_code; } btn[2];   /* 0 upper (KEY_VOLUMEUP), 1 lower (KEY_VOLUMEDOWN) */
+static struct { int down; double down_at; int hold_fired; int repeats; double next_repeat; int consumed; double last_tap; int tap_pending; int pt_code; int pt_vol; } btn[2];   /* 0 upper (KEY_VOLUMEUP), 1 lower (KEY_VOLUMEDOWN) */
+/* one step on our volume panel (VolumeActivity, singleTask: a new intent adjusts the one already up and re-arms its
+   close timer; when it has just closed, this opens it again). About 100 ms on the Go 7. */
+static void volume_panel_step(int up) {
+    char c[200]; snprintf(c, sizeof c, "/system/bin/am start -n com.bookedos.epdsettings/.VolumeActivity --ei dir %d >/dev/null 2>&1 &", up ? 1 : -1); system(c);
+}
 static double both_down_at = 0; static int both_fired = 0;
 #define STATE_FILE APP_DIR "/state"
 #define BTN_LOG APP_DIR "/btn_log"
@@ -6049,7 +6053,9 @@ static void btn_run(const char *slot, const char *action, double t, int repeat_n
             send_key(code); delivered = keyname(code);
         }
     } else if (!strcmp(action, "vol_up") || !strcmp(action, "vol_down")) {
-        int up = !strcmp(action, "vol_up") ^ flip; send_key(up ? KEY_VOLUMEUP : KEY_VOLUMEDOWN); delivered = up ? "VOLUME_UP key" : "VOLUME_DOWN key";
+        int up = !strcmp(action, "vol_up") ^ flip;
+        if (cfg_volume_panel && !in_keyguard) { volume_panel_step(up); delivered = up ? "volume panel up" : "volume panel down"; }
+        else { send_key(up ? KEY_VOLUMEUP : KEY_VOLUMEDOWN); delivered = up ? "VOLUME_UP key" : "VOLUME_DOWN key"; }
     } else if (!strcmp(action, "scroll_up") || !strcmp(action, "scroll_down")) {
         int down = !strcmp(action, "scroll_down") ^ flip;
         if (!page_gap_ok(t)) delivered = "dropped: panel still busy with the last scroll";
@@ -6106,14 +6112,20 @@ static void btn_event(int which, int value, double t) {
            it comes up, through the virtual keyboard, so Android's own volume repeat and long-press work */
         int flip = cfg_btn_reverse ^ (cfg_btn_follow_rotation && cur_rotation == 2);
         int up = !strcmp(act_t, "vol_up") ^ flip; int code = up ? KEY_VOLUMEUP : KEY_VOLUMEDOWN;
-        if (cfg_volume_panel && !volume_mode && !in_keyguard) {
-            /* our panel is not up yet: open it with this press, and let it own the keys from then on */
+        if (cfg_volume_panel && !in_keyguard) {
+            /* every press is a step on our panel, which opens or stays open with it; a held button steps again
+               every btn_repeat_ms after btn_repeat_delay_ms (buttons_tick). No raw volume key ever reaches Android
+               here (2026-12-14, the owner: "the stock browser brings up the stock volume controls": the panel closed
+               on its own 3 s timer at 06:07:44.29 while the bridge still had it in front, the next press went out as a
+               held VOLUME_UP key, and SystemUI drew its dialog at 06:07:44.6 and stepped the volume itself) */
             if (value == 1) { btn[which].down = 1; btn[which].down_at = t; btn[which].consumed = 1; btn[which].pt_code = 0;
-                char c[200]; snprintf(c, sizeof c, "/system/bin/am start -n com.bookedos.epdsettings/.VolumeActivity --ei dir %d >/dev/null 2>&1 &", up ? 1 : -1); system(c);
+                btn[which].pt_vol = up ? 1 : -1; btn[which].next_repeat = t + cfg_btn_repeat_delay_ms / 1000.0;
+                volume_panel_step(up);
                 char b[96]; snprintf(b, sizeof b, "%s tap -> volume panel (%s)", which == 0 ? "upper" : "lower", up ? "up" : "down"); btn_log(b); }
-            else if (btn[which].down) btn[which].down = 0;
+            else if (btn[which].down) { btn[which].down = 0; btn[which].pt_vol = 0; }
             return;
         }
+        /* volume_panel=0, or Android's lock screen (our panel does not show over it): the stock keys */
         if (value == 1) { btn[which].down = 1; btn[which].down_at = t; btn[which].consumed = 1; btn[which].pt_code = code; if (uinput_fd >= 0) uinput_key(code, 1); else send_key(code); }
         else if (btn[which].down) { btn[which].down = 0; if (uinput_fd >= 0) uinput_key(btn[which].pt_code ? btn[which].pt_code : code, 0); btn[which].pt_code = 0;
             char b[96]; snprintf(b, sizeof b, "%s tap -> %s : %s key (stock pass-through)", which == 0 ? "upper" : "lower", act_t, up ? "VOLUME_UP" : "VOLUME_DOWN"); btn_log(b); }
@@ -6149,6 +6161,9 @@ static void buttons_tick(double t) {
         }
         return;
     }
+    /* a volume button held with the stock mapping: further steps on our panel */
+    for (int w = 0; w < 2; w++)
+        if (btn[w].down && btn[w].pt_vol && !btn[!w].down && t >= btn[w].next_repeat) { volume_panel_step(btn[w].pt_vol > 0); btn[w].next_repeat = t + cfg_btn_repeat_ms / 1000.0; }
     /* both held: the escape from touch lock always works, whatever the mapping */
     if (btn[0].down && btn[1].down && both_down_at > 0 && !both_fired && t - both_down_at >= cfg_btn_hold_ms / 1000.0) {
         both_fired = 1;
@@ -6369,6 +6384,39 @@ static int gecko_pkg(const char *pkg) {
     for (int i = 0; i < n_gecko_pkgs; i++) if (!strcmp(gecko_pkgs[i], pkg)) { r = 1; break; }
     pthread_mutex_unlock(&poll_m); return r;
 }
+/* 2026-12-14: Brave 1.101 (Chromium 143 on its own numbering) no longer takes the cached pref: it bound its
+   NativeOnlySandboxedProcessService0 with the pref at false (ClassNotFoundException, blank pages). The switch on its
+   command line still works: /data/local/tmp/chrome-command-line with --disable-features=JavalessRendererExperimentOn,
+   read by a release build only for the package named in debug_app (proven on the Go 7 the same day: Java
+   SandboxedProcessService renderers, pages load). Kept in place here: the file is written or amended when it lacks
+   the switch (other switches in it are kept), and debug_app is set only while it is empty, never over a
+   developer's own choice. A stat per cycle; the shell only when the file changed, debug_app every 10 minutes. */
+static struct { ino_t ino; off_t size; struct timespec mt; int have; } jr_cl_seen;
+static double jr_dbg_at; static char jr_dbg_pkg[96];
+static void java_renderers_cmdline(const char *pkg) {
+    if (!pkg || !pkg[0] || !pkg_name_ok(pkg)) return;
+    const char *F = "/data/local/tmp/chrome-command-line";
+    struct stat st; int ok = stat(F, &st) == 0;
+    if (!ok || !jr_cl_seen.have || st.st_ino != jr_cl_seen.ino || st.st_size != jr_cl_seen.size ||
+        st.st_mtim.tv_sec != jr_cl_seen.mt.tv_sec || st.st_mtim.tv_nsec != jr_cl_seen.mt.tv_nsec) {
+        system("/system/bin/sh -c 'F=/data/local/tmp/chrome-command-line; T=JavalessRendererExperimentOn; "
+               "[ -s $F ] && /system/bin/grep -q $T $F && exit 0; "
+               "if [ ! -s $F ]; then echo \"_ --disable-features=$T\" > $F; "
+               "elif /system/bin/grep -q -e --disable-features= $F; then /system/bin/sed -i \"s|--disable-features=|--disable-features=$T,|\" $F; "
+               "else /system/bin/sed -i \"1s|\\$| --disable-features=$T|\" $F; fi; /system/bin/chmod 644 $F; "
+               "echo \"epdbridge: chrome command line holds the java renderer switch\" > /dev/kmsg' >/dev/null 2>&1");
+        if (stat(F, &st) == 0) { jr_cl_seen.ino = st.st_ino; jr_cl_seen.size = st.st_size; jr_cl_seen.mt = st.st_mtim; jr_cl_seen.have = 1; }
+    }
+    double t = now();
+    if (strcmp(jr_dbg_pkg, pkg) || jr_dbg_at <= 0 || t - jr_dbg_at > 600.0) {
+        jr_dbg_at = t; snprintf(jr_dbg_pkg, sizeof jr_dbg_pkg, "%s", pkg);
+        char cmd[400];
+        snprintf(cmd, sizeof cmd, "/system/bin/sh -c 'v=$(/system/bin/settings get global debug_app); "
+                 "case \"$v\" in \"\"|null) /system/bin/settings put global debug_app %s; "
+                 "echo \"epdbridge: debug_app set to %s for its command line\" > /dev/kmsg;; esac' >/dev/null 2>&1", pkg, pkg);
+        system(cmd);
+    }
+}
 static void java_renderers_tick(void) {
     if (!cfg_java_renderers[0]) return;
     char list[512];
@@ -6379,6 +6427,10 @@ static void java_renderers_tick(void) {
         pthread_mutex_unlock(&poll_m);
         if (!list[0]) return;
     } else snprintf(list, sizeof list, "%s", cfg_java_renderers);
+    /* the one browser Android lets read the command-line file (debug_app holds one package): Brave when present */
+    char pick[96] = "";
+    if (strstr(list, "com.brave.browser")) snprintf(pick, sizeof pick, "com.brave.browser");
+    else { size_t k = strcspn(list, ","); if (k < sizeof pick) { memcpy(pick, list, k); pick[k] = 0; } }
     int i = 0;
     for (char *p = strtok(list, ","); p && i < 8; p = strtok(NULL, ","), i++) {
         char f[300]; snprintf(f, sizeof f, "/data/data/%s/shared_prefs/%s_preferences.xml", p, p);
@@ -6395,6 +6447,7 @@ static void java_renderers_tick(void) {
         system(cmd);
         if (stat(f, &st) == 0) jr_note(i, &st);   /* our own rewrite is not a change */
     }
+    java_renderers_cmdline(pick);
 }
 static void *state_poller(void *a) {
     (void)a; int cyc = 0;

@@ -58,8 +58,8 @@ enum class StockMode(val key: String, val title: String) {
     REGAL("regal", "Regal"), HD("hd", "HD"), SPEED("speed", "Speed");
     companion object {
         fun fromKey(k: String): StockMode? = entries.firstOrNull { it.key == k }
-        /** the modes offered to an app of this class (system: HD, Speed; other: Regal, HD, Speed) */
-        fun offered(system: Boolean) = if (system) listOf(HD, SPEED) else entries.toList()
+        /** the modes offered to an app: all three for every app since 2026-12-14 (stock 4.3.1 gave system apps HD and Speed only) */
+        @Suppress("UNUSED_PARAMETER") fun offered(system: Boolean) = entries.toList()
     }
 }
 
@@ -598,7 +598,7 @@ data class Config(
                     // every save. ink_tile is retired (the bridge parsed it into a dead variable) and
                     // must be dropped here too, or it would be preserved forever as an extra line.
                     "refresh_profile" -> if (raw.startsWith(k)) c = c.copy(refreshExperimental = stockTrim(v) == "experimental")
-                    "stock_system" -> if (raw.startsWith(k)) StockMode.fromKey(stockTrim(v))?.takeIf { it != StockMode.REGAL }?.let { c = c.copy(stockSystem = it) }
+                    "stock_system" -> if (raw.startsWith(k)) StockMode.fromKey(stockTrim(v))?.let { c = c.copy(stockSystem = it) }
                     "stock_other" -> if (raw.startsWith(k)) StockMode.fromKey(stockTrim(v))?.let { c = c.copy(stockOther = it) }
                     "stock_gc_taps" -> if (raw.startsWith(k)) stockNumber(stockTrim(v))?.let { c = c.copy(stockGcTaps = it.coerceIn(0, 50).toInt()) }
                     "stock_drag_speed" -> if (raw.startsWith(k)) { val t = stockTrim(v); val n = stockNumber(t); if (n != null) c = c.copy(stockDragSpeed = n != 0L) else if (t.isNotEmpty()) c = c.copy(stockDragSpeed = true) }

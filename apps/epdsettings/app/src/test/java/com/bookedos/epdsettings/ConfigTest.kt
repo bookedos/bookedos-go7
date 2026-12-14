@@ -208,10 +208,10 @@ class ConfigTest {
     }
 
     @Test
-    fun stockRecordsRoundTripAndRegalIsNeverASystemDefault() {
+    fun stockRecordsRoundTripAndRegalIsASystemDefaultToo() {
         val c = Config.parse("refresh_profile=experimental\nstock_system=regal\nstock_other=regal\nstock_gc_taps=99\nstock_drag_speed=0\nstock_app=com.example.a:hd\nstock_app=com.example.b:bogus\n")
         assertTrue(c.refreshExperimental)
-        assertEquals(StockMode.HD, c.stockSystem); assertEquals(StockMode.REGAL, c.stockOther)
+        assertEquals(StockMode.REGAL, c.stockSystem); assertEquals(StockMode.REGAL, c.stockOther)
         assertEquals(50, c.stockGcTaps); assertFalse(c.stockDragSpeed)
         assertEquals(mapOf("com.example.a" to StockMode.HD), c.stockApps)
         assertTrue("an unknown stock mode is kept as its raw line", "stock_app=com.example.b:bogus" in c.extra)

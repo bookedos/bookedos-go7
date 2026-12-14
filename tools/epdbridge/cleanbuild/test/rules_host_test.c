@@ -331,8 +331,8 @@ int main(void) {
     { enum { HD = 0, REGAL = 1, SPEED = 2, UNSET = -1 };
       CHECK("stock: a system app with no rule runs HD, another app Speed, as 4.3.1", stock_resolve(STOCK_CLASS_SYSTEM, UNSET, HD, SPEED) == HD && stock_resolve(STOCK_CLASS_OTHER, UNSET, HD, SPEED) == SPEED);
       CHECK("stock: an app not classified yet runs HD, never Speed, whatever its rule says", stock_resolve(STOCK_CLASS_UNKNOWN, UNSET, HD, SPEED) == HD && stock_resolve(STOCK_CLASS_UNKNOWN, SPEED, HD, SPEED) == HD && stock_resolve(STOCK_CLASS_UNKNOWN, UNSET, SPEED, SPEED) == HD);
-      CHECK("stock: Regal is honoured for another app only", stock_resolve(STOCK_CLASS_OTHER, REGAL, HD, SPEED) == REGAL && stock_resolve(STOCK_CLASS_SYSTEM, REGAL, HD, SPEED) == HD && stock_resolve(STOCK_CLASS_UNKNOWN, REGAL, HD, SPEED) == HD);
-      CHECK("stock: a system default of Regal is never used", stock_resolve(STOCK_CLASS_SYSTEM, UNSET, REGAL, SPEED) == HD);
+      CHECK("stock: Regal is honoured for other and system apps, not before the class is known", stock_resolve(STOCK_CLASS_OTHER, REGAL, HD, SPEED) == REGAL && stock_resolve(STOCK_CLASS_SYSTEM, REGAL, HD, SPEED) == REGAL && stock_resolve(STOCK_CLASS_UNKNOWN, REGAL, HD, SPEED) == HD);
+      CHECK("stock: a system default of Regal is used", stock_resolve(STOCK_CLASS_SYSTEM, UNSET, REGAL, SPEED) == REGAL);
       CHECK("stock: an app's own HD or Speed rule wins over its class", stock_resolve(STOCK_CLASS_OTHER, HD, HD, SPEED) == HD && stock_resolve(STOCK_CLASS_SYSTEM, SPEED, HD, SPEED) == SPEED);
       int c = 0, m = 0, i;
       for (i = 1; i < 20; i++) m = stock_release(&c, m, 20, HD);
