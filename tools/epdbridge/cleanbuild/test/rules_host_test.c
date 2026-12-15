@@ -381,6 +381,12 @@ int main(void) {
       CHECK("stock HD: live while dragging and until 1 s after the last drag frame", stock_live(HD, 1, 1, 5000, 0) && stock_live(HD, 1, 0, 5999, 5000) && !stock_live(HD, 1, 0, 6000, 5000));
       CHECK("stock HD: no drag, no live; the switch off, never live", !stock_live(HD, 1, 0, 5000, 0) && !stock_live(REGAL, 0, 1, 5000, 4999));
     }
+    /* light_on_dark: the light cleans under Dark theme */
+    CHECK("light_on_dark: by day the light cleans always run", light_theme_pure(0, 0, 0, 1, 1) && light_theme_pure(0, 1, 1, 0, 0));
+    CHECK("light_on_dark: Dark theme, key off: no light cleans, as before", !light_theme_pure(1, 0, 1, 0, 0));
+    CHECK("light_on_dark: Dark theme, key on, a light page of a third-party app: the light cleans run", light_theme_pure(1, 1, 1, 0, 0));
+    CHECK("light_on_dark: Dark theme, key on, a dark page: the dark cleans keep it", !light_theme_pure(1, 1, 1, 0, 1) && !light_theme_pure(1, 1, 1, 1, 0));
+    CHECK("light_on_dark: Dark theme, key on, a system screen: unchanged, no light cleans", !light_theme_pure(1, 1, 0, 0, 0));
     printf("%d cases, %d failed\n", cases, fails);
     return fails ? 1 : 0;
 }

@@ -879,6 +879,7 @@ static int cfg_dark_tail = 1; static long dark_tails = 0;
    (light_sys: the tiers, the box, the two passes) follows once the drawing stops. It takes the place of pre_wipe when on
    (both would want the first frame). The glass reference is not moved by the early paint, so the clean still measures the
    change against the screen before it. */
+static int cfg_light_on_dark = 1;   /* key light_on_dark (default 1; 0 = off): the light cleans also run on a light page of a third-party app under Dark theme (light_theme_pure) */
 static int cfg_light_early = 1; static double light_early_at = 0; static long light_earlies = 0, light_early_cleans = 0; static int early_sending = 0;
 static int live_mode;   /* the Palma camera finder (defined with the modes, below) */
 static int cfg_dark_early = 1, cfg_dark_early_cut = 3; static double dark_early_until = 0, dark_early_at = 0; static unsigned de_l, de_t, de_w, de_h; static long dark_earlies = 0, dark_early_cleans = 0, dark_early_flips = 0; static double de_check_at = 0;
@@ -1839,6 +1840,14 @@ static int clean_every(int manual, int own_pages, int full_every_, int leaves_re
 }
 /* Whether a whole-screen repaint goes out as a partial: Manual refresh only, and no flash is owed (see flash_owed). */
 static int repaint_soft(int manual, int waking, int owed) { return manual && !waking && !owed; }
+/* light_on_dark (2026-12-15): whether the light cleans (light_early, light_sys, clean_tiers) may run. By day always. Under Android's
+   Dark theme only when the key is on, for an app that is not a system screen (light_app), and the page in front is light:
+   the Dark theme says nothing about a page of the app's own content (manga, a photo, a PDF), and a light page there got
+   neither the light cleans (shut off by the theme) nor the dark ones (they want a dark page), only a bare GC16 partial. */
+static int light_theme_pure(int night, int on, int third_party_app, int dark_page, int mostly_dark) {
+    if (!night) return 1;
+    return on && third_party_app && !dark_page && !mostly_dark;
+}
 /* HOSTTEST END rules_pure */
 /* page_narrow: the picture the app's last whole-page update put on the panel (luma, one byte a pixel) */
 static unsigned char *page_ref = NULL; static int page_ref_ok = 0;
@@ -4081,6 +4090,11 @@ static int light_app(void) {
 static int light_scope(void) { return light_sys_pkg(fg_pkg) || sysui_front || light_app(); }   /* a clean under way carries on */
 static int plane_mostly_dark(unsigned l, unsigned t, unsigned w, unsigned h, int pct);
 static int light_scope_now(double t) { return light_sys_pkg(fg_pkg) || sysui_front || (light_app() && ((!t_moved && t - light_tap_at < 3.0) || t - light_fg_at < 3.0) && !dark_page_mode && !plane_mostly_dark(0, 0, SCREEN_W, SCREEN_H, 50)); }   /* a dark page keeps the dark page's own rules */   /* a clean may start */
+/* the light cleans may run now: by day, or under Dark theme on a light page of a third-party app when light_on_dark is on */
+static int light_theme_ok(void) {
+    if (!night_theme_now()) return 1;
+    return light_theme_pure(1, cfg_light_on_dark, light_app(), dark_page_mode, plane_mostly_dark(0, 0, SCREEN_W, SCREEN_H, 50));
+}
 /* MODE_READING (2026-10-17: "build the reading refresh profile for bookedreader as others may want to use those
    settings on other ereader apps"): the treatment a page-based reader wants. Full greys only (GC16), never a two-tone
    waveform; nothing painted while a finger moves (live updates off; a pause in a drag still gets its partial, so a list can be
@@ -4751,6 +4765,7 @@ static void parse_conf(const char *path) {
         else if (!strcmp(k, "dark_gate")) cfg_dark_gate = atoi(v) != 0;
         else if (!strcmp(k, "dark_early")) cfg_dark_early = atoi(v) != 0;
         else if (!strcmp(k, "light_early")) cfg_light_early = atoi(v) != 0;
+        else if (!strcmp(k, "light_on_dark")) cfg_light_on_dark = atoi(v) != 0;
         else if (!strcmp(k, "dark_tail")) cfg_dark_tail = atoi(v) != 0;
         else if (!strcmp(k, "dark_early_cut")) { cfg_dark_early_cut = atoi(v); if (cfg_dark_early_cut < 0) cfg_dark_early_cut = 0; if (cfg_dark_early_cut > 8) cfg_dark_early_cut = 8; }
         else if (!strcmp(k, "dark_settle_ms")) cfg_dark_settle_ms = atoi(v);
@@ -4914,7 +4929,7 @@ static void load_conf(void) {
     cfg_engine_mode = ENG_OBSERVE; cfg_engine_goal = GOAL_AUTO; cfg_engine_mod_classify = cfg_engine_mod_ghost = cfg_engine_mod_profiles = cfg_engine_mod_adapt = 1; cfg_engine_reset = 0; n_eng_apps = 0; n_light_apps = 0; cfg_light_edit[0] = 0;   /* a removed key means the default */
     cfg_wet_tone = 1;   /* a removed key means the default, dots (wet_tone=0 for solid wet lines) */
     if (!abox_ev) cfg_anim_pkg[0] = 0; cfg_anim_full = 0; cfg_anim_glow = 0; cfg_anim_strip = 4;   /* anim_box and anim_full: off unless their keys are there */
-    cfg_dark_clean = 1; cfg_dry_ms = 300; cfg_dry_full = 0; cfg_pen_clean = 0; cfg_dark_sys = 0; cfg_dark_greys = 0; cfg_reader_turn_plain = 1; cfg_reader_btn_pref = 1; cfg_off_follow = 1; cfg_icon_refresh = 1; cfg_icon_refresh_keep = 1; cfg_light_sys = 1; cfg_light_clean = 1; cfg_light_one_deep = 1; cfg_dc_rebase = 1; cfg_pic_hold = 1; cfg_box_aside = 1; cfg_box_ink = 1; cfg_clean_ink = 1; cfg_sleep_twice = 1; cfg_sleep_note = 1; cfg_pen_pause_full = 1; cfg_app_second = 1; cfg_app_reset = 1; cfg_cut_full = 1; cfg_second_fast = 1; cfg_full_absorb = 1; cfg_clean_tiers = 1; cfg_pre_wipe = 1; cfg_box_flash = 1; cfg_light_all = 1; cfg_flash_changed = 0; cfg_ink_fast = 1; cfg_light_fast = 1; cfg_deep_cut = 0; cfg_home_shade_fix = 1; cfg_launcher_drag = 1; cfg_ld_clip = 1; cfg_ld_regal = 1; cfg_app_light = 1; cfg_dark_tiers = 1; cfg_dark_fast = 1; cfg_dark_wipe = 0; cfg_dark_gate = 1; cfg_dark_early = 1; cfg_dark_early_cut = 3; cfg_light_early = 1; cfg_dark_tail = 1; cfg_dark_settle_ms = 60; cfg_dark_dirty_ms = 350; cfg_smart_wait = 1; cfg_tier_quiet = 4000; cfg_tier_one = 1000000; cfg_app_tier_one = 40000; cfg_wipe_min = 20000; cfg_app_greys = 1; cfg_leave_clean = 1; cfg_live_trace = 0; cfg_early_cap = 1; cfg_ring_picture = 1;
+    cfg_dark_clean = 1; cfg_dry_ms = 300; cfg_dry_full = 0; cfg_pen_clean = 0; cfg_dark_sys = 0; cfg_dark_greys = 0; cfg_reader_turn_plain = 1; cfg_reader_btn_pref = 1; cfg_off_follow = 1; cfg_icon_refresh = 1; cfg_icon_refresh_keep = 1; cfg_light_sys = 1; cfg_light_clean = 1; cfg_light_one_deep = 1; cfg_dc_rebase = 1; cfg_pic_hold = 1; cfg_box_aside = 1; cfg_box_ink = 1; cfg_clean_ink = 1; cfg_sleep_twice = 1; cfg_sleep_note = 1; cfg_pen_pause_full = 1; cfg_app_second = 1; cfg_app_reset = 1; cfg_cut_full = 1; cfg_second_fast = 1; cfg_full_absorb = 1; cfg_clean_tiers = 1; cfg_pre_wipe = 1; cfg_box_flash = 1; cfg_light_all = 1; cfg_flash_changed = 0; cfg_ink_fast = 1; cfg_light_fast = 1; cfg_deep_cut = 0; cfg_home_shade_fix = 1; cfg_launcher_drag = 1; cfg_ld_clip = 1; cfg_ld_regal = 1; cfg_app_light = 1; cfg_dark_tiers = 1; cfg_dark_fast = 1; cfg_dark_wipe = 0; cfg_dark_gate = 1; cfg_dark_early = 1; cfg_dark_early_cut = 3; cfg_light_early = 1; cfg_light_on_dark = 1; cfg_dark_tail = 1; cfg_dark_settle_ms = 60; cfg_dark_dirty_ms = 350; cfg_smart_wait = 1; cfg_tier_quiet = 4000; cfg_tier_one = 1000000; cfg_app_tier_one = 40000; cfg_wipe_min = 20000; cfg_app_greys = 1; cfg_leave_clean = 1; cfg_live_trace = 0; cfg_early_cap = 1; cfg_ring_picture = 1;
     cfg_page_narrow = 1; cfg_phantom_skip = 1; cfg_sc_recheck = 1; cfg_probe_slow = 1; cfg_status_share = 1; cfg_idle_ms = 40; cfg_ring_ready = 1; cfg_off_quick = 1;   /* a removed key means the default: the rules of 2026-10-02 */
     sleep_keys_seen = 0;   /* the sleep timers' keys and wake_clean go back to their defaults too, but after the files are read (below) */
     cfg_charger_path[0] = 0;   /* the test hook too: its line removed, the power_supply nodes again (2026-10-07) */
@@ -7998,7 +8013,7 @@ static void plane_from_compositor(const char *why) {
 static int light_sys_wants(double t, int keys, unsigned w, unsigned h) {
     if (cfg_light_one_deep && light_second_at > 0) return 0;   /* light_one_deep: the pending second pass carries this change */
     if (clean_manual || live_mode) return 0;   /* the live finder: a big change is the picture moving, not a new screen (camera plan) */
-    return cfg_light_sys && !suw_quiet() && !wipe_owed && !ink_owed && !switch_full_next && !night_theme_now() && !in_keyguard && !keys && !t_down && !pen_down &&
+    return cfg_light_sys && !suw_quiet() && !wipe_owed && !ink_owed && !switch_full_next && light_theme_ok() && !in_keyguard && !keys && !t_down && !pen_down &&
         light_scope_now(t) && !selfclean_pkg(fg_pkg) && !owned_pkg(fg_pkg) && light_big(w, h, SCREEN_W, SCREEN_H) && t - light_sys_at > 1.0;
 }
 /* light_sys: the picture just sent, kept to compare the screen with once the clean is over (light_check_at) */
@@ -8067,7 +8082,7 @@ static int plane_fill_white(unsigned l, unsigned t, unsigned w, unsigned h) {
 }
 static int detect_merge(void);
 static int pre_wipe_ok(void) {
-    return !clean_manual && cfg_pre_wipe && !cfg_light_early && cfg_light_sys && glass_ok && light_ref_ok && light_dark_px >= cfg_wipe_min && !night_theme_now() && !in_keyguard && !own_ui && !wipe_owed &&
+    return !clean_manual && cfg_pre_wipe && !cfg_light_early && cfg_light_sys && glass_ok && light_ref_ok && light_dark_px >= cfg_wipe_min && light_theme_ok() && !in_keyguard && !own_ui && !wipe_owed &&
         light_scope_now(now()) && !selfclean_pkg(fg_pkg) && !owned_pkg(fg_pkg) && !secure_guard_on();
 }
 static void pre_wipe_try(double t) {
@@ -8092,12 +8107,12 @@ static void pre_wipe_try(double t) {
 /* light_sys: a switch's whole-screen repaint (arriving on one of our pages, the Quick Panel included; the shade going) on
    the system's own screens by day is light_sys's clean, the same two passes as the drawer's, not one GC16 full */
 static int light_switch_ok(void) {
-    return cfg_light_sys && !night_theme_now() && !in_keyguard && !pen_down && light_scope() && !selfclean_pkg(fg_pkg) && !owned_pkg(fg_pkg);
+    return cfg_light_sys && light_theme_ok() && !in_keyguard && !pen_down && light_scope() && !selfclean_pkg(fg_pkg) && !owned_pkg(fg_pkg);
 }
 /* light_quiet: how long the app must have been still before its new screen is cleaned: two and a half of its own frame
    gaps in this burst, 0.15 s to 0.35 s (an app that draws in slow strokes is given the time to finish) */
 static int ink_window(double t) {   /* a change landing within 2.5 s of an ink reset: the app still drawing its new screen */
-    return cfg_flash_changed == 2 && !ink_owed && light_sys_at > 0 && t - light_sys_at < 2.5 && !t_down && !pen_down && !night_theme_now() && !in_keyguard && glass_ok && light_scope() && !selfclean_pkg(fg_pkg) && !owned_pkg(fg_pkg);
+    return cfg_flash_changed == 2 && !ink_owed && light_sys_at > 0 && t - light_sys_at < 2.5 && !t_down && !pen_down && light_theme_ok() && !in_keyguard && glass_ok && light_scope() && !selfclean_pkg(fg_pkg) && !owned_pkg(fg_pkg);
 }
 static int dark_settle_ms(void) { int m = night_theme_now() && cfg_dark_fast && !own_ui && !owned_pkg(fg_pkg) && !in_keyguard && cfg_dark_settle_ms > 0 && cfg_dark_settle_ms < settle_ms ? cfg_dark_settle_ms : settle_ms; if (cfg_smart_wait && !own_ui && !owned_pkg(fg_pkg) && !PLOTTER_OWNS) { int g = (int)(burst_gap_quiet(m / 1000.0) * 1000); if (g < m) { smart_shorts++; m = g; } } return m; }
 static double light_quiet(void) {
@@ -9863,7 +9878,7 @@ static int tap_band_hold(double t, unsigned l, unsigned tp, unsigned w, unsigned
    between keys; while typing, the type_wave DU paints and the one GC16 pass after the keys stop carry the field instead. */
 static int keys_tap(void) { return (kb_file >= 0 ? kb_file : ime_was_up) && type_down_low && type_down_at > 0 && now() - type_down_at < 2.0; }
 static int light_early_ok(void) {
-    return !clean_manual && cfg_light_early && cfg_light_sys && !suw_quiet() && !night_theme_now() && !keys_tap() && !in_keyguard && !own_ui && !owned_lock && !selfclean_pkg(fg_pkg) && !owned_pkg(fg_pkg) &&
+    return !clean_manual && cfg_light_early && cfg_light_sys && !suw_quiet() && light_theme_ok() && !keys_tap() && !in_keyguard && !own_ui && !owned_lock && !selfclean_pkg(fg_pkg) && !owned_pkg(fg_pkg) &&
         !secure_guard_on() && !pen_down && !screen_off && !sleeping && !wipe_owed && light_second_at == 0 && !ink_owed;
 }
 static void light_early_try(double t) {
@@ -11692,7 +11707,7 @@ int main(int argc, char **argv) {
             if (!ignore) { dirty = 1; burst++; last_frame = t; if (pen_down) dbg_changed++;
             if (burst == 1) burst_t0 = t;
             if (wipe_arm_until > 0) pre_wipe_try(t);   /* pre_wipe: is this the tap's new screen? */
-            if (dark_early_until > 0 && !(cfg_switch_one && sys_dark_on() && (t - light_fg_at < 1.5 || t < switch_hold_until))) { if (night_theme_now()) dark_early_try(t); else light_early_try(t); }   /* switch_one: no early paint and no second clean during a switch */   /* dark_early / light_early: the first big frame to the glass now */
+            if (dark_early_until > 0 && !(cfg_switch_one && sys_dark_on() && (t - light_fg_at < 1.5 || t < switch_hold_until))) { if (light_theme_ok()) light_early_try(t); else dark_early_try(t); }   /* switch_one: no early paint and no second clean during a switch */   /* dark_early / light_early: the first big frame to the glass now */
             pen_pump();
             if (plot_flush(t, 1)) ering_eager_at = 0; qreq_frame = 1; dry_frame = 1;   /* a fresh frame: the app has drawn under the finger, send those tiles */ if (want_full == 2) want_full = 1; if (sleep_stage == 2) sleep_frames++;
             /* The ink path owns the panel while the nib is down, so the animation assist must not also
@@ -12073,7 +12088,7 @@ int main(int argc, char **argv) {
                 }
             }
         }
-        if (light_second_at > 0 && (screen_off || sleeping || night_theme_now() || t_down || pen_down || !light_scope() || selfclean_pkg(fg_pkg) || owned_pkg(fg_pkg))) light_second_at = 0;   /* light_clean's second pass: the moment passed, or an app of its own is in front */
+        if (light_second_at > 0 && (screen_off || sleeping || !light_theme_ok() || t_down || pen_down || !light_scope() || selfclean_pkg(fg_pkg) || owned_pkg(fg_pkg))) light_second_at = 0;   /* light_clean's second pass: the moment passed, or an app of its own is in front */
         else if (light_second_at > 0 && t >= light_second_at && t >= busy_until && !(light_cap_wait && __atomic_load_n(&qcap_state, __ATOMIC_ACQUIRE) == 1 && t - light_sys_at < 1.0) && !(cfg_second_fast && dirty && t - light_sys_at < 1.2 &&
                  !phantom_settle(burst, last_sent, burst_t0, last_frame, t_last_ev, key_last_at, pen_last_ev, t_down, pen_down, last_sent_fb, fb_mapped_id))) {   /* second_fast: frames since the first pass are the drive's own flips (known now, or once they settle, 0.8 s at most), so its picture is still the screen */
             light_second_at = 0;
@@ -12093,7 +12108,7 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "epdbridge: light_sys: the second pass, one GC16 full of the screen%s\n", ab ? " (it is the armed whole-screen repaint too)" : ""); }
         }
         /* box_flash: the rest of the screen, a GC16 partial after the box's last pass: only what still differs is driven */
-        if (rest_due && (screen_off || sleeping || night_theme_now() || t_down || pen_down)) rest_due = 0;
+        if (rest_due && (screen_off || sleeping || !light_theme_ok() || t_down || pen_down)) rest_due = 0;
         else if (rest_due && light_second_at == 0 && !wipe_owed && t >= busy_until && !driver_busy(t) && !dirty) {
             rest_due = 0;
             pfc_reuse = real_settle_at <= light_sys_at && sc_pix_ok && sc_pix_at >= light_sys_at - 1.5;
@@ -12128,7 +12143,7 @@ int main(int argc, char **argv) {
             fprintf(stderr, "epdbridge: dark_early: the drawing stopped, the clean of %u,%u %ux%u follows\n", l, tp, r - l, b - tp);
         }
         /* light_early: the light clean once the drawing stops (light_sys_send: the tiers, the box, the passes) */
-        if (light_early_at > 0 && (screen_off || sleeping || night_theme_now() || t - light_early_at > 3.0)) light_early_at = 0;
+        if (light_early_at > 0 && (screen_off || sleeping || !light_theme_ok() || t - light_early_at > 3.0)) light_early_at = 0;
         else if (light_early_at > 0 && !t_down && !pen_down && t >= busy_until && !driver_busy(t) && !coord_hold(t)
                  && (t - last_frame > light_quiet() || (t - last_sent > 0.15 && t - last_frame > 0.03 && t_last_ev < last_sent && t - de_check_at > 0.03 && (de_check_at = t, 1) && !detect_merge()))) {
             if (pending && rw > 0) { unsigned x1 = de_l + de_w > rx + rw ? de_l + de_w : rx + rw, y1 = de_t + de_h > ry + rh ? de_t + de_h : ry + rh; if (rx < de_l) de_l = rx; if (ry < de_t) de_t = ry; de_w = x1 - de_l; de_h = y1 - de_t; }
@@ -12159,7 +12174,7 @@ int main(int argc, char **argv) {
            for one of the clean's own buffer flips and never reach the glass (the clock is gone for a frame when the drawer
            appears; a settings page fills in its lines). One screenshot against the picture sent; what differs is painted
            in place, GC16 partial, no flash. */
-        if (light_check_at > 0 && (screen_off || sleeping || night_theme_now() || pen_down || !light_scope() || selfclean_pkg(fg_pkg) || owned_pkg(fg_pkg) || t > light_check_at + 3.0)) light_check_at = 0;
+        if (light_check_at > 0 && (screen_off || sleeping || !light_theme_ok() || pen_down || !light_scope() || selfclean_pkg(fg_pkg) || owned_pkg(fg_pkg) || t > light_check_at + 3.0)) light_check_at = 0;
         else if (light_check_at > 0 && t >= light_check_at && t >= busy_until && !t_down && !dirty) {
             static unsigned char lgrid[BW_MAX * BH_MAX]; light_check_at = 0; light_rechecks++;
             if (light_ref_ok && screencap_grid2(lgrid, 1) && sc_pix_ok) {
@@ -12174,7 +12189,7 @@ int main(int argc, char **argv) {
                 } else if (cfg_send_trace) fprintf(stderr, "epdbridge: light_sys: the screen after the clean is the picture it sent\n");
             }
         }
-        if (light_retry_at > 0 && (screen_off || sleeping || night_theme_now() || t_down || pen_down)) light_retry_at = 0;   /* the moment passed: the wake, the theme or the finger has the screen now */
+        if (light_retry_at > 0 && (screen_off || sleeping || !light_theme_ok() || t_down || pen_down)) light_retry_at = 0;   /* the moment passed: the wake, the theme or the finger has the screen now */
         else if (light_retry_at > 0 && t >= light_retry_at) {
             if (t - last_frame < light_quiet() || dirty) light_retry_at = last_frame + light_quiet();   /* frames came again: still not still */
             else if (t >= busy_until) { light_retry_at = 0; (void)light_sys_send(t, SCREEN_W, SCREEN_H, 0); }
@@ -12290,7 +12305,7 @@ int main(int argc, char **argv) {
         if (writing_now) settle_pen_holds++;
         /* early_cap: the cross-check's capture started while the settle pause runs (see the key) */
         int early_want = (!pending && (!plane_trusted() || t - sc_check_last > cfg_sc_trust_s)) || (!plane_trusted() && sys_dark_on() && !own_ui && plane_mostly_dark(0, 0, SCREEN_W, SCREEN_H, 60))
-            || (cfg_light_sys && !night_theme_now() && !own_ui && light_scope_now(t) && light_big(rw, rh, SCREEN_W, SCREEN_H));   /* the settle will need a picture: the cross-check, the dark paint-in, the light clean's */
+            || (cfg_light_sys && light_theme_ok() && !own_ui && light_scope_now(t) && light_big(rw, rh, SCREEN_W, SCREEN_H));   /* the settle will need a picture: the cross-check, the dark paint-in, the light clean's */
         if (cfg_early_cap && dirty && !STROKING && !dc_stage && !own_scroll_hold && !writing_now && !in_keyguard && !t_down && !pen_down && early_want && qreq_l < 0
             && !owned_pkg(fg_pkg) && !selfclean_pkg(fg_pkg) && !screen_off && !sleeping && t - last_frame >= 0.05 && t - last_frame <= settle_ms / 1000.0
             && early_cap_frame < last_frame && __atomic_load_n(&qcap_state, __ATOMIC_ACQUIRE) != 1 && (own_ui || t - sc_check_last > 1.0)
