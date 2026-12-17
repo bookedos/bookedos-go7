@@ -292,9 +292,13 @@ class Session(sessmod.Session):
     lose_after_writes: the connection drops at that write; with landed=True the write reaches the storage and only its
     answer is lost.
     lose_read: (writes, reads): once that many writes went through, the connection drops at that read after them (the
-    tablet leaves the bus while it is only being read: the final check, or Restore comparing)."""
+    tablet leaves the bus while it is only being read: the final check, or Restore comparing).
+    digest: the loader's own checksum: "right", "refused", "wrong" (an answer that is not the storage's), "refused-later"
+    (it answers the first few, then no more), "silent" (it never answers)."""
 
-    def __init__(self, disk, unit="214:4242424242", erase="ones", lose_after_writes=None, landed=False, lose_read=None):
+    def __init__(self, disk, unit="214:4242424242", erase="ones", lose_after_writes=None, landed=False, lose_read=None,
+                 digest="right"):
+        self.digest_mode, self.digests = digest, 0
         self.store, self.disk, self.unit = disk, disk.size, unit
         self.erase_mode, self.lose_after, self.landed = erase, lose_after_writes, landed
         self.lost, self.ops, self.first_mode, self.loader_sha = False, 0, "sahara", "ab" * 32
@@ -325,6 +329,18 @@ class Session(sessmod.Session):
                 self.store.write(off, bytes(data))
             return not lose
         self._call(send, bool, "writing")
+
+    def _digest_raw(self, start, n):
+        self.digests += 1
+        if self.digest_mode == "silent":
+            return None
+        if self.digest_mode == "refused" or (self.digest_mode == "refused-later" and self.digests > 3):
+            return sessmod.REFUSED
+        data = self.store.read(start * SEC, n * SEC)
+        return hashlib.sha256(data + (b"x" if self.digest_mode == "wrong" else b"")).hexdigest()
+
+    def _settle(self):
+        pass
 
     def _erase_raw(self, start, n):
         self.erases += 1

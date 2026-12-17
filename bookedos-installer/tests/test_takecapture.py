@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """takecapture on a pretend session over a small synthetic disk (fast, shipped)."""
+import hashlib
 import os
 import sys
 import tempfile
@@ -73,6 +74,67 @@ class TakeCapture(unittest.TestCase):
         (self.d / "x").write_text("x")
         with self.assertRaises(C.CaptureError):
             C.take(FakeSession(self.disk), self.d, DISK_SECTORS * SEC, "test", chunk=1 << 19)
+
+
+class ChecksumSession(FakeSession):
+    """A tablet with a checksum of its own. wrong_at: the checksum over that byte is not the storage's. stops: it
+    answers that many times, then no more."""
+    def __init__(self, disk, wrong_at=None, stops=None, **kw):
+        super().__init__(disk, **kw)
+        self.wrong_at, self.stops, self.asked, self.sent, self.notes = wrong_at, stops, 0, 0, []
+        self.log = self.notes.append
+
+    def read(self, off, n):
+        self.sent += n
+        return super().read(off, n)
+
+    def digest(self, off, n):
+        self.asked += 1
+        if self.stops is not None and self.asked > self.stops:
+            return None
+        bad = self.wrong_at is not None and off <= self.wrong_at < off + n
+        return hashlib.sha256(bytes(self.disk[off:off + n]) + (b"x" if bad else b"")).hexdigest()
+
+
+class TabletChecksum(unittest.TestCase):
+    """2026-12-16: the tablet checks its own storage, and only what is not empty crosses the cable."""
+    SIZE = DISK_SECTORS * SEC
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp()) / "cap"
+        self.disk = make_disk(PARTS)
+        self.disk[60000:60010] = b"0123456789"
+        self.disk[3 << 19:(3 << 19) + (32 << 10)] = b"\xff" * (32 << 10)      # erased storage that reads as ones
+        self.was, C.PIECE = C.PIECE, 1 << 14
+        self.addCleanup(setattr, C, "PIECE", self.was)
+
+    def take(self, s):
+        C.take(s, self.d, self.SIZE, "test", chunk=1 << 19)
+        m = C.reopen_check(self.d)
+        import capture
+        self.assertTrue(capture.Capture(self.d).read(0, self.SIZE) == bytes(self.disk), "the copy is not the storage")
+        return {p["verified"] for p in m["parts"].values()}
+
+    def test_the_copy_is_exact_and_the_empty_space_is_not_sent(self):
+        s = ChecksumSession(self.disk)
+        self.assertEqual(self.take(s), {"tablet checksum"})
+        self.assertLess(s.sent, self.SIZE // 2)
+        self.assertIn("MiB read over the cable", s.notes[-1])
+
+    def test_a_tablet_that_stops_giving_checksums_is_read_twice(self):
+        self.assertIn("read twice", self.take(ChecksumSession(self.disk, stops=3)))
+
+    def test_a_checksum_that_differs_from_the_read_is_settled_by_a_second_read(self):
+        s = ChecksumSession(self.disk, wrong_at=60000)
+        self.assertIn("tablet checksum, some read twice", self.take(s))
+        self.assertIn("differs from the read", s.notes[0])
+
+    def test_reads_that_disagree_still_refuse(self):
+        with self.assertRaises(C.CaptureError):
+            for flip in (0, 1):                  # whichever of the two reads of that piece is the damaged one
+                s = ChecksumSession(self.disk, wrong_at=70000, flaky_at=70000)
+                s.reads = flip
+                C.take(s, self.d.with_name(f"cap{flip}"), self.SIZE, "test", chunk=1 << 19)
 
 
 if __name__ == "__main__":

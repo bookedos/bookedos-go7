@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """session: the shapes edlclient's cmd_getstorageinfo returns; a read waits for a loader that answers late and
 ends on one that refuses, stops sending or is gone (fast, shipped)."""
+import hashlib
+import tempfile
 import re
 import sys
 import time
@@ -112,10 +114,10 @@ class PatientRead(unittest.TestCase):
     DATA = bytes(range(256)) * 16          # 8 sectors
 
     def setUp(self):
-        self.wait = S.READ_WAIT
+        self.wait, self.pause, S.READ_PAUSE = S.READ_WAIT, S.READ_PAUSE, 0.0
 
     def tearDown(self):
-        S.READ_WAIT = self.wait
+        S.READ_WAIT, S.READ_PAUSE = self.wait, self.pause
 
     def test_plain_read(self):
         s, lines = _session([ACK_RAW, self.DATA, ACK_END])
@@ -138,8 +140,32 @@ class PatientRead(unittest.TestCase):
         s, _ = _session([ACK_RAW[:40], ACK_RAW[40:], self.DATA, ACK_END[:30], ACK_END[30:]])
         self.assertEqual(s.read(0, len(self.DATA)), self.DATA)
 
+    def test_one_refusal_after_the_data_is_read_again(self):
+        """2026-12-07 and 2026-12-15: a whole restore ended on one such answer. The refused data is not used."""
+        q = ("quiet", 0.01)
+        s, lines = _session([ACK_RAW, bytes(len(self.DATA)), NAK, q, ACK_RAW, self.DATA, ACK_END])
+        self.assertEqual(s.read(4096, len(self.DATA)), self.DATA)
+        self.assertFalse(s.lost)
+        self.assertEqual(len(s.fh.cdc.sent), 2)
+        self.assertEqual(s.fh.cdc.sent[0], s.fh.cdc.sent[1])
+        self.assertIn("then the loader answered", lines[0])
+        self.assertIn("complete on try 2", lines[-1])
+
+    def test_a_refused_command_is_asked_again_and_late_words_are_not_its_answer(self):
+        q = ("quiet", 0.01)
+        s, _ = _session([NAK, ACK_END, q, ACK_RAW, self.DATA, ACK_END])
+        self.assertEqual(s.read(0, len(self.DATA)), self.DATA)
+        self.assertFalse(s.lost)
+
+    def test_a_read_refused_every_time_ends_the_session(self):
+        s, lines = _session([ACK_RAW, self.DATA, NAK, ("quiet", 0.01)] * S.READ_TRIES)
+        with self.assertRaises(S.SessionLost):
+            s.read(0, len(self.DATA))
+        self.assertTrue(s.lost)
+        self.assertEqual(len(s.fh.cdc.sent), S.READ_TRIES)
+
     def test_refused_command_ends_the_session_and_says_so(self):
-        s, lines = _session([NAK])
+        s, lines = _session([NAK, ("quiet", 0.01)] * S.READ_TRIES)
         with self.assertRaises(S.SessionLost):
             s.read(0, len(self.DATA))
         self.assertTrue(s.lost)
@@ -169,10 +195,11 @@ class PatientRead(unittest.TestCase):
         self.assertIn("no answer from the loader", lines[-1])
 
     def test_bad_closing_answer(self):
-        s, lines = _session([ACK_RAW, self.DATA, NAK])
+        s, lines = _session([ACK_RAW, self.DATA, NAK, "gone"])      # refused, and then the tablet is gone
         with self.assertRaises(S.SessionLost):
             s.read(0, len(self.DATA))
-        self.assertIn("then the loader answered", lines[-1])
+        self.assertIn("then the loader answered", lines[0])
+        self.assertIn("the line is gone", lines[-1])
 
     def test_a_line_that_is_gone_ends_quickly(self):
         for script in (["gone"], [ACK_RAW, "gone"], [ACK_RAW, self.DATA, "gone"]):
@@ -182,6 +209,88 @@ class PatientRead(unittest.TestCase):
                 s.read(0, len(self.DATA))
             self.assertLess(time.monotonic() - t0, 8)
             self.assertTrue(lines)
+
+
+class TabletChecksum(unittest.TestCase):
+    """The loader's own checksum (2026-12-16): proven against a read on every connection, dropped at the first doubt."""
+    MIB = bytes(range(256)) * 4096
+
+    def setUp(self):
+        self.was, S.DIGEST_WAIT = S.DIGEST_WAIT, 0.6
+        self.mark = Path(tempfile.mkdtemp()) / ".state" / "no-tablet-checksum"
+
+    def tearDown(self):
+        S.DIGEST_WAIT = self.was
+
+    @staticmethod
+    def said(data):
+        return (b'<?xml version="1.0" ?><data><log value="INFO: Digest ' + hashlib.sha256(data).hexdigest().upper().encode()
+                + b'" /></data>' + ACK_END)
+
+    def session(self, script):
+        s, lines = _session(script)
+        s.digest_mark = self.mark
+        return s, lines
+
+    def test_proven_first_then_used(self):
+        s, lines = self.session([self.said(self.MIB), ACK_RAW, self.MIB, ACK_END, self.said(b"other")])
+        self.assertEqual(s.digest(16 << 20, 16 << 20), hashlib.sha256(b"other").hexdigest())
+        self.assertIn(b"getsha256digest", s.fh.cdc.sent[2])
+        self.assertIn(b'num_partition_sectors="32768"', s.fh.cdc.sent[2])
+        self.assertIn(b'start_sector="32768"', s.fh.cdc.sent[2])
+        self.assertIn("works", lines[-1])
+
+    def test_the_real_loaders_answer(self):
+        """What the Go 7's loader sent on 2026-12-16: its log lines, then the response; only the "Digest" value counts."""
+        real = (b'<?xml version="1.0" encoding="UTF-8" ?>\n<data>\n<log value="INFO: Calling handler for getsha256digest" />'
+                b'</data><?xml version="1.0" encoding="UTF-8" ?>\n<data>\n<log value="INFO: Digest '
+                + hashlib.sha256(self.MIB).hexdigest().upper().encode() + b'" /></data><?xml version="1.0" encoding="UTF-8" ?>\n'
+                b'<data>\n<log value="INFO: ' + b"ab" * 32 + b'" /></data>' + ACK_END)
+        s, _ = self.session([real, ACK_RAW, self.MIB, ACK_END, real])
+        self.assertEqual(s.digest(0, 1 << 20), hashlib.sha256(self.MIB).hexdigest())
+        self.assertTrue(s.digest_ok)
+
+    def test_two_different_checksums_in_one_answer_are_not_used(self):
+        two = (b'<?xml version="1.0" ?><data><log value="INFO: Digest ' + b"AB" * 32 + b'" /></data>'
+               b'<?xml version="1.0" ?><data><log value="INFO: Digest ' + b"CD" * 32 + b'" /></data>' + ACK_END)
+        s, _ = self.session([two, ("quiet", 0.01)])
+        self.assertIsNone(s.digest(0, 16 << 20))
+        self.assertFalse(s.lost)
+
+    def test_one_that_does_not_match_a_read_is_never_used(self):
+        s, _ = self.session([self.said(b"wrong"), ACK_RAW, self.MIB, ACK_END])
+        self.assertIsNone(s.digest(0, 16 << 20))
+        self.assertIsNone(s.digest(0, 16 << 20))
+        self.assertEqual((len(s.fh.cdc.sent), s.lost), (2, False))
+
+    def test_refused_or_without_a_checksum_goes_back_to_reading(self):
+        for answer in (NAK, ACK_END):
+            s, _ = self.session([answer, ("quiet", 0.01)])
+            self.assertIsNone(s.digest(0, 16 << 20))
+            self.assertFalse(s.lost)
+            self.assertFalse(self.mark.exists())
+
+    def test_silence_ends_the_session_and_the_next_run_does_not_ask(self):
+        s, _ = self.session([("quiet", 0.1)] * 20)
+        with self.assertRaises(S.SessionLost):
+            s.digest(0, 16 << 20)
+        self.assertTrue(self.mark.exists())
+        s, lines = self.session([])
+        self.assertIsNone(s.digest(0, 16 << 20))
+        self.assertEqual((s.fh.cdc.sent, s.lost), ([], False))
+
+    def test_an_unplugged_tablet_is_not_taken_for_a_silent_one(self):
+        S.DIGEST_WAIT = 30
+        s, _ = self.session(["gone"])
+        with self.assertRaises(S.SessionLost):
+            s.digest(0, 16 << 20)
+        self.assertFalse(self.mark.exists())
+
+    def test_sizes_never_proven_are_read_instead(self):
+        s, _ = self.session([])
+        self.assertIsNone(s.digest(0, 4096))
+        self.assertIsNone(s.digest(0, 1 << 30))
+        self.assertEqual(s.fh.cdc.sent, [])
 
 
 if __name__ == "__main__":

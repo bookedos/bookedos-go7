@@ -1084,6 +1084,24 @@ class Launchers(unittest.TestCase):
         self.assertIn("Bye.", out)
         self.assertIn("Python 3.12", (sorted(B.LOGS.glob("session-*.log"))[-1]).read_text())
 
+    def test_the_mac_launcher_takes_the_download_flag_off_read_only_files(self):
+        """2026-12-16, a user's Mac: the USB library is read-only in the kit, the flag stayed on it, macOS blocked it.
+        Only the launcher's own two lines run here, on plain files: nothing flagged is ever loaded."""
+        top = Path(tempfile.mkdtemp())
+        lib = top / "installer-files" / "payload" / "runtime" / "macos" / "lib name.dylib"
+        lib.parent.mkdir(parents=True)
+        (top / "installer-files" / "payload" / "python").mkdir()
+        lib.write_bytes(b"x")
+        subprocess.run(["xattr", "-w", "com.apple.quarantine", "0081;0;Test;", str(lib)], check=True)
+        lib.chmod(0o444)
+        text = (B.ROOT / "Start on Mac.command").read_text().splitlines()
+        steps = [x for x in text if x.startswith(("chmod -R u+w", "xattr -dr"))]
+        self.assertEqual([x.split()[0] for x in steps], ["chmod", "xattr"])
+        subprocess.run(["bash", "-c", "\n".join(steps)], env=dict(os.environ, DIR=str(top), SRC=str(top / "installer-files")), check=True)
+        flags = subprocess.run(["xattr", str(lib)], capture_output=True, text=True, check=True).stdout
+        self.assertNotIn("com.apple.quarantine", flags)
+        shutil.rmtree(top)
+
     def test_the_sh_launcher_works_on_a_mac_too(self):
         rc, out = self.run_launcher(["sh", "start-on-linux.sh", "--no-colour"])
         self.assertIn("USB ready", out, out[-2000:])

@@ -59,7 +59,7 @@ if __name__ == "__main__":
     # wholedisk.py imports this module as "bookedos": one module, so its errors are this file's errors
     sys.modules.setdefault("bookedos", sys.modules[__name__])
 
-VERSION = "3.21"
+VERSION = "3.22"
 HERE = Path(__file__).resolve().parent
 # The kit a person downloads shows only the starters, README.md, backups and logs at its top; this file, the tests and
 # the payload sit in its installer-files folder. What the person keeps (backups, logs, the fetched loader, resume
@@ -828,7 +828,9 @@ def usb_library_detail() -> dict:
     try:
         ctypes.CDLL(str(lib))
     except OSError as e:
-        return {"missing": False, "detail": f"{lib.name} did not load ({arch}): {e}"[:400]}
+        # macOS puts its reason last, after the same long path three times: say it first (cut off in a log, 2026-12-16)
+        why = "macOS blocked it as a downloaded file; " if "disallowed by system policy" in str(e) else ""
+        return {"missing": False, "detail": f"{lib.name} did not load ({arch}): {why}{e}"[:900]}
     return {"missing": False, "detail": f"{lib.name} loads, but the USB library could not start ({arch})"}
 
 

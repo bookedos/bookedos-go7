@@ -81,12 +81,15 @@ static int cfg_engine_reset = 0, eng_reset_seen = 0, eng_mode_applied = -1, eng_
 static char eng_app_pkgs[32][96]; static signed char eng_app_goals[32]; static int n_eng_apps = 0;
 static int eng_app_rule(const char *pkg) { for (int i = 0; i < n_eng_apps; i++) if (!strcmp(eng_app_pkgs[i], pkg)) return eng_app_goals[i]; return -2; }
 static char fg_pkg[128];
+static int stock_ours_goal(void);   /* the goal of our Fast or Auto chosen under the stock profile, -1 when neither is in force */
+static int front_mode(void);      /* the mode in force for the window in front: fg_mode, or the one our Fast or Auto sets */
 /* The engine's mode and goal for the app in front: its rule, else the device's. */
 static int eng_mode_now(void) {
     if (cfg_engine_mode == ENG_DISABLED || cfg_engine_mode == ENG_SAFE) return cfg_engine_mode;
+    if (stock_ours_goal() >= 0) return ENG_ADAPTIVE;
     int r = eng_app_rule(fg_pkg); return r == -2 ? cfg_engine_mode : r < 0 ? ENG_OBSERVE : ENG_ADAPTIVE;
 }
-static int eng_goal_now(void) { int r = eng_app_rule(fg_pkg); return r >= 0 ? r : cfg_engine_goal; }
+static int eng_goal_now(void) { int o = stock_ours_goal(); if (o >= 0) return o; int r = eng_app_rule(fg_pkg); return r >= 0 ? r : cfg_engine_goal; }
 static int eng_state_valid = 0; static char eng_fallback[32] = "none"; static unsigned eng_failures = 0;
 static double eng_last_save = 0, eng_last_hint = 0, eng_started = 0;
 static long eng_updates = 0, eng_update_errs = 0, eng_hints = 0, eng_applies = 0, eng_saves = 0, eng_loads = 0, eng_profile_hits = 0;
@@ -3373,7 +3376,7 @@ static void touch_end(double t) {
         scroll_up = lift ? t : 0;
         if (!scroll_scope() || scroll_a2) scrolled_since_clean = 1;
         if (cfg_send_trace) fprintf(stderr, "epdbridge: scroll end t=%.6f down=%.6f motion=%.6f lift=%d vert=%d a2=%d scope=%d (mode %d live %d dith %d dark %d/%d flash %d edge %d pkg %s/%s)\n",
-                                    t, touch_down_at, t_moved_at, lift, t_vert, scroll_a2, scroll_scope(), fg_mode, live_updates, cfg_wave_dither, sys_dark_on(), dark_page_mode, cfg_flash_changed, t_edge, scroll_pkg, fg_pkg);
+                                    t, touch_down_at, t_moved_at, lift, t_vert, scroll_a2, scroll_scope(), front_mode(), live_updates, cfg_wave_dither, sys_dark_on(), dark_page_mode, cfg_flash_changed, t_edge, scroll_pkg, fg_pkg);
     }
     /* two checks, at 0.6 and 1.5 s: each screencap has SurfaceFlinger compose about nine frames, so a check sooner than
        that only meets the frames of the picture taken as the finger landed and waits (three checks, 2026-09-28 traced) */
@@ -4076,7 +4079,7 @@ enum { MODE_QUALITY = 0, MODE_FAST, MODE_A2, MODE_REGAL, MODE_WEB, MODE_READING,
 static const char *mode_names[MODE_COUNT] = { "quality", "fast", "a2", "regal", "web", "reading", "live" };
 static int light_app(void) {
     return cfg_light_all && fg_pkg[0] && !light_sys_pkg(fg_pkg) && !selfclean_pkg(fg_pkg) && !owned_pkg(fg_pkg) && !booked_page_pkg(fg_pkg) && !secure_guard_on() &&
-        (fg_mode == MODE_FAST || fg_mode == MODE_QUALITY || fg_mode == MODE_WEB);
+        (front_mode() == MODE_FAST || front_mode() == MODE_QUALITY || front_mode() == MODE_WEB);
 }
 static int light_scope(void) { return light_sys_pkg(fg_pkg) || sysui_front || light_app(); }   /* a clean under way carries on */
 static int plane_mostly_dark(unsigned l, unsigned t, unsigned w, unsigned h, int pct);
@@ -4237,14 +4240,18 @@ static void apply_mode(int m);
    earlier refresh choice; their keys are never rewritten while stock is on, so nothing is lost either way.
    stock_app=<pkg>:hd|regal|speed per app; stock_system / stock_other = the default for preinstalled apps (HD) and for the
    rest (Speed); stock_gc_taps = a GC16 full every N qualifying releases (0 = never, stock's default 20); stock_drag_speed
-   = Speed while dragging in HD and Regal (stock's "Switch to Speed Mode when dragging", default on). */
-enum { STOCK_HD = 0, STOCK_REGAL = 1, STOCK_SPEED = 2, STOCK_UNSET = -1 };
-static const char *stock_names[] = { "hd", "regal", "speed" };
+   = Speed while dragging in HD and Regal (stock's "Switch to Speed Mode when dragging", default on).
+   Since 2026-12-15 (the owner: "Add Fast, but also add our auto one we made") two of our own sit beside the three: Fast
+   and Auto, the experimental refresh's Fast and Auto under the same names. The stock profile does not govern a window in
+   one of them (stock_active): it runs on the file's own values with that style's mode and goal (stock_ours). */
+enum { STOCK_HD = 0, STOCK_REGAL = 1, STOCK_SPEED = 2, STOCK_FAST = 3, STOCK_AUTO = 4, STOCK_UNSET = -1 };
+static const char *stock_names[] = { "hd", "regal", "speed", "fast", "auto" };
+#define STOCK_MODES ((int)(sizeof stock_names / sizeof *stock_names))
 static int cfg_refresh_experimental = 0;   /* 0 = stock (the default, also with no key), 1 = experimental */
 static int cfg_stock_system = STOCK_HD, cfg_stock_other = STOCK_SPEED, cfg_stock_gc_taps = 20, cfg_stock_drag_speed = 1;
 struct stock_rule { char pkg[256]; int m; };   /* 512 x 256: far above what the settings app lets a user make (StockApps limit) */
 static struct stock_rule stock_rules[512]; static int n_stock_rules = 0;
-static int stock_from_name(const char *n) { for (int i = 0; i < 3; i++) if (!strcmp(n, stock_names[i])) return i; return STOCK_UNSET; }
+static int stock_from_name(const char *n) { for (int i = 0; i < STOCK_MODES; i++) if (!strcmp(n, stock_names[i])) return i; return STOCK_UNSET; }
 
 /* HOSTTEST BEGIN stock_pure */
 /* The stock profile's plain decisions, lifted into the host tests (test/run.sh). Everything here is what the Go 7's
@@ -4320,11 +4327,18 @@ static int stock_live(int mode, int drag_speed, int dragging, long now_ms, long 
     if (!drag_speed) return 0;
     return dragging || (last_drag_frame_ms && now_ms - last_drag_frame_ms < STOCK_DRAG_HOLD_MS);
 }
+
+/* Does a mode picked for now (the Quick Panel's tap, 2026-12-15) still hold? In its own app, until that app's saved mode
+   changes (a hold on the panel, or Settings: the newer choice wins); over something passing (our panel, the shade, the lock
+   screen, a system dialog) it waits; any other app in front ends it. */
+static int stock_temp_holds(int same_app, int passing, int saved_then, int saved_now) {
+    return same_app ? saved_then == saved_now : passing;
+}
 /* HOSTTEST END stock_pure */
 
 /* The stock profile at run time. */
 static int stock_forced = 0;      /* refresh_profile was set by epd.override (published, so Settings shows the profile in force) */
-static int stock_cur = 0;         /* the front app's stock mode (STOCK_HD / STOCK_REGAL / STOCK_SPEED) */
+static int stock_cur = 0;         /* the front app's mode (STOCK_HD to STOCK_AUTO) */
 static int stock_taps = 0, stock_marks = 0;   /* qualifying releases counted, and the marks for the next settle */
 static int stock_regal16 = 0;     /* key stock_regal16=1: Regal's record is 0x700a(1) + waveform 16, as 4.3.1; 0 (until the device probe
                                      clears it): waveform 5 without the ioctl. Scoped to this record: wave_ok and every experimental
@@ -4370,8 +4384,24 @@ static int stock_class(const char *pkg) {
     return strstr(stock_list, k) ? STOCK_CLASS_SYSTEM : STOCK_CLASS_OTHER;
 }
 static int stock_rule(const char *pkg) { for (int i = 0; i < n_stock_rules; i++) if (!strcmp(stock_rules[i].pkg, pkg)) return stock_rules[i].m; return STOCK_UNSET; }
+static int stock_saved_mode(const char *pkg) { return stock_resolve(stock_class(pkg), stock_rule(pkg), cfg_stock_system, cfg_stock_other); }
+/* The mode picked for now: STOCK_TEMP <package> <mode> from the Quick Panel. Memory only, one app at a time. */
+static char stock_tmp_pkg[128] = ""; static int stock_tmp_mode = STOCK_UNSET, stock_tmp_saved = STOCK_UNSET;
+static int stock_passing(const char *pkg) {   /* a window that comes over an app without leaving it */
+    static const char *over[] = { "com.bookedos.epdsettings", "com.android.systemui", "NotificationShade", "Keyguard", "android", "com.android.permissioncontroller", "com.android.intentresolver" };
+    if (!pkg[0]) return 1;
+    for (size_t i = 0; i < sizeof over / sizeof *over; i++) if (!strcmp(pkg, over[i])) return 1;
+    return 0;
+}
 static void stock_refresh_fg(void) {
-    int m = stock_resolve(stock_class(fg_pkg), stock_rule(fg_pkg), cfg_stock_system, cfg_stock_other);
+    int m = stock_saved_mode(fg_pkg);
+    if (stock_tmp_mode != STOCK_UNSET) {
+        int same = !strcmp(fg_pkg, stock_tmp_pkg);
+        if (cfg_refresh_experimental || !stock_temp_holds(same, stock_passing(fg_pkg), stock_tmp_saved, m)) {
+            fprintf(stderr, "epdbridge: stock: %s back to its saved mode\n", stock_tmp_pkg);
+            stock_tmp_mode = STOCK_UNSET; stock_tmp_pkg[0] = 0; state_write();
+        } else if (same) m = stock_tmp_mode;
+    }
     if (strcmp(stock_pkg, fg_pkg)) { snprintf(stock_pkg, sizeof stock_pkg, "%s", fg_pkg); stock_taps = 0; stock_marks = 0; stock_dark_page = 0; stock_drag_frame_at = 0; }   /* another app: its own count, no mark carried over */
     if (m != stock_cur) { stock_cur = m; stock_marks = 0; state_write(); }   /* another mode: no Regal mark carries over; Settings shows the mode in force */
 }
@@ -4387,8 +4417,22 @@ static const char *over_pkg_arg(void) {
    cleans (the reader), the Palma's camera finder, and dark windows (our dark theme, an app's Darkness), which keep every
    part of today's dark handling. */
 static int stock_active(void) {
-    return !cfg_refresh_experimental && !in_keyguard && !own_ui && !owned_pkg(fg_pkg) && !selfclean_pkg(fg_pkg) && !sys_dark_on() && cur_dark <= 0 && !cur_invert && !stock_dark_page && !dark_page_mode;
+    return !cfg_refresh_experimental && stock_cur < STOCK_FAST && !in_keyguard && !own_ui && !owned_pkg(fg_pkg) && !selfclean_pkg(fg_pkg) && !sys_dark_on() && cur_dark <= 0 && !cur_invert && !stock_dark_page && !dark_page_mode;
 }
+/* Our Fast or Auto, chosen for the app in front under the stock profile (2026-12-15): the mode and the goal the experimental
+   refresh gives that name (E-Ink Settings' RefreshStyle), on the file's own values. The windows with a treatment of their own
+   keep it. m: the mode the window would have; Auto gives a browser its own mode and leaves the camera's finder live and a page reader
+   (KOReader) in reading, as the experimental Auto does. */
+static int stock_ours(void) {
+    return !cfg_refresh_experimental && stock_cur >= STOCK_FAST && !in_keyguard && strcmp(fg_pkg, "com.bookedos.epdsettings") && !owned_pkg(fg_pkg) && !selfclean_pkg(fg_pkg);
+}
+static int stock_ours_goal(void) { return !stock_ours() ? -1 : stock_cur == STOCK_FAST ? GOAL_SPEED : GOAL_AUTO; }
+static int stock_ours_mode(int m) {
+    if (!stock_ours()) return m;
+    if (stock_cur == STOCK_FAST) return MODE_A2;
+    return m == MODE_LIVE || m == MODE_READING ? m : browser_pkg(fg_pkg) ? MODE_WEB : MODE_FAST;
+}
+static int front_mode(void) { return stock_ours_mode(fg_mode); }   /* the mode in force for the window in front */
 /* The stock profile's values for the experimental refresh behaviours (R2.1, R4.12). In force only while the stock profile
    governs the window in front (stock_active), never for the profile as a whole: the windows that keep their own treatment
    (the reader, the notes app, dark windows, the lock screen, our own pages) run on the values the file gave, saved after
@@ -4479,7 +4523,7 @@ static void parse_conf(const char *path) {
             char *end = NULL; long num = strtol(vs, &end, 10); int isnum = *vs && end && !*end;
             if (!strcmp(k, "refresh_profile")) { cfg_refresh_experimental = !strcmp(vs, "experimental"); if (strstr(path, "epd.override")) stock_forced = 1; }   /* anything else, stock */
             else if (!strcmp(k, "stock_regal16")) { if (isnum) stock_regal16 = num != 0; }
-            else if (!strcmp(k, "stock_system")) { int m = stock_from_name(vs); if (m == STOCK_HD || m == STOCK_SPEED || m == STOCK_REGAL) cfg_stock_system = m; }   /* Regal too since 2026-12-14 (stock: HD, Speed) */
+            else if (!strcmp(k, "stock_system")) { int m = stock_from_name(vs); if (m != STOCK_UNSET) cfg_stock_system = m; }   /* every mode since 2026-12-15 (stock: HD, Speed) */
             else if (!strcmp(k, "stock_other")) { int m = stock_from_name(vs); if (m != STOCK_UNSET) cfg_stock_other = m; }
             else if (!strcmp(k, "stock_gc_taps")) { if (isnum) cfg_stock_gc_taps = num < 0 ? 0 : num > 50 ? 50 : (int)num; }
             else if (!strcmp(k, "stock_drag_speed")) { if (isnum) cfg_stock_drag_speed = num != 0; else if (*vs) cfg_stock_drag_speed = 1; }   /* the app: anything but 0 is on */
@@ -5293,6 +5337,17 @@ static void handle_event(const char *line) {
             int rc = system(run); fprintf(stderr, "epdbridge: set %s %d rc=%d\n", what, on, rc);
         }
         else if (cmd[0]) { strncat(cmd, " >/dev/null 2>&1 &", sizeof cmd - strlen(cmd) - 1); system(cmd); fprintf(stderr, "epdbridge: set %s %d\n", what, on); }
+    } else if (!strncmp(ev, "STOCK_TEMP ", 11)) {
+        /* the Quick Panel's Refresh row: a tap picks a mode for now, until the app is left (a hold saves it in the file) */
+        char pkg[128] = {0}, name[16] = {0}; int m = sscanf(ev + 11, "%127s %15s", pkg, name) == 2 ? stock_from_name(name) : STOCK_UNSET;
+        load_conf();   /* a mode saved a moment ago counts as saved already */
+        if (m != STOCK_UNSET && !cfg_refresh_experimental) {
+            int saved = stock_saved_mode(pkg);
+            if (m == saved) { stock_tmp_mode = STOCK_UNSET; stock_tmp_pkg[0] = 0; }   /* its saved mode: nothing to hold */
+            else { snprintf(stock_tmp_pkg, sizeof stock_tmp_pkg, "%s", pkg); stock_tmp_mode = m; stock_tmp_saved = saved; }
+            fprintf(stderr, "epdbridge: stock: %s in %s for now (saved: %s)\n", pkg, stock_names[m], stock_names[saved]);
+            state_write(); apply_mode(fg_mode);
+        }
     } else if (!strncmp(ev, "SCROLL_GESTURE", 14)) { page_hold(now());
     } else if (!strncmp(ev, "AUTO_ROTATE ", 12)) {
         /* E-Ink Settings watches accelerometer_rotation, so Auto turned on or off ANYWHERE (Android Settings too, not only
@@ -5724,9 +5779,11 @@ static void btn_log(const char *line) {
 static void state_write(void) { SECT("state_write");
     /* profile / profile_forced / stock_mode (2026-12-12): the refresh profile in force, whether epd.override set it (Settings then
        shows the switch in that position, disabled), and the front app's stock mode as the bridge resolved it */
-    char b[640]; int n = snprintf(b, sizeof b, "fg=%s\nclass=%s\ntouch_lock=%d\ncold=%d\nwarm=%d\nadjust=%d\nuinput=%d\nlight_own=%s\nprofile=%s\nprofile_forced=%d\nstock_mode=%s\n",
+    /* stock_temp: the app and the mode picked for now (empty: none), for the Quick Panel */
+    char b[1024]; int n = snprintf(b, sizeof b, "fg=%s\nclass=%s\ntouch_lock=%d\ncold=%d\nwarm=%d\nadjust=%d\nuinput=%d\nlight_own=%s\nprofile=%s\nprofile_forced=%d\nstock_mode=%s\nstock_temp=%s%s%s\n",
                                   enh_fg_pkg, enh_fg_cls, touch_locked, read_int(BL_COLD, -1), read_int(BL_WARM, -1), adjust_mode, uinput_fd >= 0, light_own_pkg(),
-                                  cfg_refresh_experimental ? "experimental" : "stock", stock_forced, stock_names[stock_cur]);
+                                  cfg_refresh_experimental ? "experimental" : "stock", stock_forced, stock_names[stock_cur],
+                                  stock_tmp_pkg, stock_tmp_mode == STOCK_UNSET ? "" : ":", stock_tmp_mode == STOCK_UNSET ? "" : stock_names[stock_tmp_mode]);
     int fd = open(STATE_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644); if (fd < 0) return;
     write(fd, b, n); close(fd); chmod(STATE_FILE ".tmp", 0644); rename(STATE_FILE ".tmp", STATE_FILE);
 }
@@ -6917,6 +6974,7 @@ static int own_list_front(void) { return !strcmp(enh_fg_pkg, "com.bookedos.epdse
 static void apply_mode(int m) {
     if (!cfg_refresh_experimental) stock_refresh_fg();   /* the front app's stock mode, and a new app's own count */
     stock_sync(0);
+    m = stock_ours_mode(m);   /* our Fast or Auto chosen beside the stock modes */
     web_mode = (m == MODE_WEB);
     live_mode = (m == MODE_LIVE);
     switch (m) {
@@ -9099,11 +9157,11 @@ static int dark_overlay_now2(double t, const char *why, int from_plane) {
             tier = wl < cfg_tier_quiet ? 0 : 2;
             /* fling_du: the page is still moving (a clean went out under a second ago and the finger is up): DU of the change now,
                the clean when it stops; the finger down (a drag) and every other screen keep their rules */
-            if (cfg_fling_du && fg_mode == MODE_WEB && verbose) fprintf(stderr, "epdbridge: fling_du check: finger %d, tap %.0f ms ago, clean %.0f ms ago, leave %ld, box %u,%u-%u,%u\n", t_down, touch_down_at > 0 ? (t - touch_down_at) * 1000 : -1.0, clean_sent_at > 0 ? (t - clean_sent_at) * 1000 : -1.0, wl, cl, ct, cr, cb);
+            if (cfg_fling_du && front_mode() == MODE_WEB && verbose) fprintf(stderr, "epdbridge: fling_du check: finger %d, tap %.0f ms ago, clean %.0f ms ago, leave %ld, box %u,%u-%u,%u\n", t_down, touch_down_at > 0 ? (t - touch_down_at) * 1000 : -1.0, clean_sent_at > 0 ? (t - clean_sent_at) * 1000 : -1.0, wl, cl, ct, cr, cb);
             /* moving = a clean or a DU of this page went out under 1.2 s ago and it has changed again since (a drag under the
                finger or a fling); the first change after a pause gets the clean as before */
             double moved_at = clean_sent_at > fling_last_at ? clean_sent_at : fling_last_at;
-            if (cfg_fling_du && fg_mode == MODE_WEB && touch_down_at > 0 && t - touch_down_at < 8.0 && moved_at > 0 && t - moved_at < 1.2 && cr > cl && cb > ct && wl >= cfg_tier_quiet) {
+            if (cfg_fling_du && front_mode() == MODE_WEB && touch_down_at > 0 && t - touch_down_at < 8.0 && moved_at > 0 && t - moved_at < 1.2 && cr > cl && cb > ct && wl >= cfg_tier_quiet) {
                 if (fling_last_at > 0 && t - fling_last_at < cfg_fling_du_ms / 1000.0) { fling_owed = 1; st_rows = now(); return 1; }   /* fling_du_ms: this settle waits; the next one, or the timer, paints */
                 unsigned fl = cl & ~7u, ft = ct & ~7u, fr = (cr + 7) & ~7u, fbt = (cb + 7) & ~7u; if (fr > (unsigned)SCREEN_W) fr = SCREEN_W; if (fbt > (unsigned)SCREEN_H) fbt = SCREEN_H;
                 if (cfg_fling_wave == 4) { cut_set(3); cut_restore_at = now() + 0.3; }   /* A2 at the pen's trim, as dark_early does */
@@ -10772,7 +10830,7 @@ static int refresh_union_full_(int only_two_tone) {
 }
 
 static int scroll_scope(void) {
-    return scroll_finish_ms > 0 && idle_clean_s > 0 && !IS_PALMA && fg_mode == MODE_FAST
+    return scroll_finish_ms > 0 && idle_clean_s > 0 && !IS_PALMA && front_mode() == MODE_FAST
         && regions == 2 && live_updates && wave_live == WAVE_A2_REAL && cfg_wave_dither == 1
         && wave_small == WAVE_GC16 && (wave_big == WAVE_GC16 || wave_big == WAVE_DEEP_GC) && !a2_full && full_every == 0
         && !sys_dark_on() && !dark_page_mode && cfg_flash_changed != 2
@@ -11382,7 +11440,7 @@ static void eng_feed(double t) {
     sg.fling = fling_last_at > 0 && t - fling_last_at < 0.6;
     sg.frames_burst = burst; sg.burst_age = burst_t0 > 0 ? t - burst_t0 : 99; sg.since_frame = last_frame > 0 ? t - last_frame : 99;
     sg.since_touch = t_last_ev > 0 ? t - t_last_ev : 99; sg.since_key = key_last_at > 0 ? t - key_last_at : 99; sg.since_fg = light_fg_at > 0 ? t - light_fg_at : 99;
-    sg.app = reading_pkg(fg_pkg) ? APP_READING : owned_pkg(fg_pkg) ? APP_NOTES : (fg_mode == MODE_WEB || browser_pkg(fg_pkg)) ? APP_WEB : APP_OTHER;
+    sg.app = reading_pkg(fg_pkg) ? APP_READING : owned_pkg(fg_pkg) ? APP_NOTES : (front_mode() == MODE_WEB || browser_pkg(fg_pkg)) ? APP_WEB : APP_OTHER;
     sg.ime_up = ime_was_up; sg.typing_rhythm = type_down_at > 0 && t - type_down_at < 1.5 && type_prev_at > 0 && type_down_at - type_prev_at < 1.0;
     sg.turn_hint = turn_hint_at > 0 && t - turn_hint_at < 1.0; sg.whole_new = dc_most_new; sg.change_pct = dc_most_new ? 90 : 0; sg.grey_pct = 0;   /* grey share: not measured on this pass (unknown, never guessed) */
     if (!cfg_engine_mod_classify) return;

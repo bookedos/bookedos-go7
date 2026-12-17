@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """A fresh whole-device capture through one owned session (AGREED.md, Admission 3 and 4): the wholedisk.py archive
 format, so Restore reads it as before, with version-2 coherence evidence: the session witnessed its own loader start
-and stayed unbroken from the first read to the last. Every part is read twice and must agree, compressed, checked by
-decompression, and published durably; the archive is reopened from disk and checked before it can be bound.
+and stayed unbroken from the first read to the last. Every piece is proved by the tablet's own checksum, or where there
+is none by a second read that must agree; a piece the checksum shows to be empty is not sent over the cable. Every part
+is compressed, checked by decompression, and published durably; the archive is reopened from disk and checked before it can be bound.
 """
+import functools
 import gzip
 import hashlib
 import json
@@ -22,6 +24,7 @@ import txlog
 KIND = "whole-device"
 CHUNK = 1 << 30
 STEP = 64 << 20
+PIECE = 16 << 20           # what one checksum covers
 MARKER = "INCOMPLETE-do-not-restore.txt"
 
 
@@ -33,9 +36,19 @@ def part_name(i):
     return "disk.%03d.img.gz" % i
 
 
+@functools.lru_cache(maxsize=2)
+def _blank(n) -> dict:
+    """What an empty piece of n bytes can be (erased storage reads as all zeros or all ones), by its SHA-256."""
+    return {hashlib.sha256(b).hexdigest(): b for b in (bytes(n), b"\xff" * n)}
+
+
 def _read_part(session, start, length, gz_path, level):
-    """Read one part twice and save it compressed. The computer's work (compressing, saving) runs beside the reading, so
-    the tablet's connection is the only thing waited for. Returns the part's SHA-256."""
+    """Read one part, prove every piece of it and save it compressed. A piece is proved by the tablet's own checksum, or
+    read a second time after the rest of the part. The first empty piece of every part is read all the same. The
+    computer's work (compressing, saving) runs beside the reading, so the tablet's connection is the only thing waited
+    for. Returns (the part's SHA-256, how it was proved, bytes read over the cable)."""
+    checksum = getattr(session, "digest", None) or (lambda off, n: None)
+    again, sent, proved, blanks = [], 0, 0, 0
     h1, q, failed = hashlib.sha256(), queue.Queue(maxsize=2), []
 
     def save():
@@ -54,25 +67,39 @@ def _read_part(session, start, length, gz_path, level):
     t = threading.Thread(target=save, daemon=True)
     t.start()
     try:
-        for pos in range(0, length, STEP):
+        for pos in range(0, length, PIECE):
             if failed:
                 break
-            q.put(session.read(start + pos, min(STEP, length - pos)))
+            n = min(PIECE, length - pos)
+            said = checksum(start + pos, n)
+            data = _blank(n).get(said) if said else None
+            if data is not None:
+                blanks += 1
+            if data is None or blanks == 1:
+                data = session.read(start + pos, n)
+                sent += n
+                sha = hashlib.sha256(data).hexdigest()
+                if sha != said:
+                    if said:
+                        session.log(f"backup: the tablet's checksum at {start + pos} differs from the read; reading it again")
+                    again.append((pos, n, sha))
+            proved += 1
+            q.put(data)
         q.put(None)
-        h2 = hashlib.sha256()
-        for pos in range(0, length, STEP):
+        for pos, n, sha in again:
             if failed:
                 break
-            h2.update(session.read(start + pos, min(STEP, length - pos)))
+            if hashlib.sha256(session.read(start + pos, n)).hexdigest() != sha:
+                raise CaptureError("two reads of the same part differ")
+            sent += n
     finally:
         if t.is_alive():
             q.put(None)                     # one more end is harmless after the first
         t.join()
     if failed:
         raise failed[0]
-    if h1.digest() != h2.digest():
-        raise CaptureError("two reads of the same part differ")
-    return h1.hexdigest()
+    how = "read twice" if len(again) == proved else "tablet checksum" if not again else "tablet checksum, some read twice"
+    return h1.hexdigest(), how, sent
 
 
 def _gz_content_sha(path):
@@ -128,14 +155,14 @@ def take(session, dest, disk_bytes, tool, level=1, progress=lambda *_: None, chu
                 "created_local": time.strftime("%Y-%m-%d %H:%M"), "parts": {}}
     n = (disk_bytes + chunk - 1) // chunk
     t0 = time.time()
-    pool, checking = ThreadPoolExecutor(1), []
+    pool, checking, total = ThreadPoolExecutor(1), [], 0
 
-    def check(i, start, length, gz, raw_sha):
+    def check(i, start, length, gz, raw_sha, how):
         if _gz_content_sha(gz) != raw_sha:
             raise CaptureError(f"part {i}: the archive does not decompress to what was read")
         txlog.flush_existing(gz)
         return {"index": i, "offset": start, "size": length, "sha256": raw_sha, "gz_file": gz.name,
-                "gz_size": gz.stat().st_size, "gz_sha256": _file_sha(gz), "verified": "read twice", "entry": session_id}
+                "gz_size": gz.stat().st_size, "gz_sha256": _file_sha(gz), "verified": how, "entry": session_id}
 
     def settle(rec):
         manifest["parts"][str(rec["index"])] = rec
@@ -144,8 +171,9 @@ def take(session, dest, disk_bytes, tool, level=1, progress=lambda *_: None, chu
     for i in range(n):
         start, length = i * chunk, min(chunk, disk_bytes - i * chunk)
         gz = dest / part_name(i)
-        raw_sha = _read_part(session, start, length, gz, level)
-        checking.append(pool.submit(check, i, start, length, gz, raw_sha))     # while the next part is read
+        raw_sha, how, sent = _read_part(session, start, length, gz, level)
+        total += sent
+        checking.append(pool.submit(check, i, start, length, gz, raw_sha, how))     # while the next part is read
         while len(checking) > (1 if i + 1 < n else 0):
             settle(checking.pop(0).result())
         left = n - i - 1
@@ -153,6 +181,8 @@ def take(session, dest, disk_bytes, tool, level=1, progress=lambda *_: None, chu
     pool.shutdown()
     if session.lost:
         raise CaptureError("the connection was lost during the capture")
+    getattr(session, "log", lambda *_: None)(f"backup: {total >> 20} MiB read over the cable for {disk_bytes >> 20} MiB of storage, "
+                                             f"{int(time.time() - t0)} s")
     manifest["capture"] = {"coherence": 2, "session": session_id, "sahara_witnessed": session.first_mode == "sahara",
                            "operations": session.ops - first_ops, "unbroken": not session.lost}
     manifest["finished_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())

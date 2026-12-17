@@ -78,6 +78,11 @@ def main():
         copy(SRC / name, kit / "installer-files" / name)
     for d in ("backups", "logs"):
         (kit / d).mkdir()
+    # nothing in the kit is read-only: macOS leaves the download flag on a read-only file and then blocks it (the USB
+    # library, a user's Mac, 2026-12-16)
+    for f in kit.rglob("*"):
+        if f.is_file() and not f.is_symlink() and not f.stat().st_mode & 0o200:
+            f.chmod(f.stat().st_mode | 0o200)
     print(f"== copied {', '.join(SHIP)} into {kit.name}")
     # payload checks
     pay = kit / "installer-files" / "payload"

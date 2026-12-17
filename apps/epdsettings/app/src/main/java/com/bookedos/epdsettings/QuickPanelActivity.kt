@@ -231,29 +231,49 @@ class QuickPanelActivity : Activity() {
         parent.addView(row)
     }
 
-    /** The stock profile's Refresh row (2026-12-12): the modes 4.3.1 offers the app the panel opened over (Regal only for apps
-     *  that are not part of the system), written for that app, line by line. */
+    /** The mode picked for now for the app the panel opened over (null: its saved one). The bridge holds it until the app is
+     *  left; this copy shows a tap at once. */
+    private var stockNow: StockMode? = null
+    /** The stock profile's Refresh row (2026-12-12). Since 2026-12-15 (the owner: "if they hold down the refresh button of
+     *  whatever they selected, it saves to the app's default refresh"): a tap uses the mode for now, until the app is left; a
+     *  hold saves it as the app's default, which the heading names. With no app known the row is the device's "Other apps". */
     private fun stockRefreshRow(parent: LinearLayout) {
         val app = overApp
         // over an app that schedules its own refresh no stock mode applies: the row says so and changes nothing
         if (app != null && app in STOCK_MANAGED) { parent.addView(heading("Refresh · ${label(app)}: managed by the app")); return }
-        parent.addView(heading(if (app == null) "Refresh · Other apps" else "Refresh · ${label(app)}"))
+        stockNow = app?.let { StockMode.temporary(bridgeState(this)["stock_temp"], it) }
+        val saved = { if (app == null) config.stockOther else stockModeOf(this, config, app) }
+        val title = heading("").apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }
+        parent.addView(title)
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         StockMode.offered(app != null && isSystemPackage(this, app)).forEach { m ->
             row.addView(TextView(this).apply {
                 text = m.title; textSize = 14f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; tag = m.key; maxLines = 1
                 layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(4), 0, dp(4), 0) }
-                setOnClickListener {
-                    if (ConfigStore.inForce(this@QuickPanelActivity)) { recreate(); return@setOnClickListener }   // the profile changed under the panel (R8.11, R9.1)
+                fun save(): Boolean {
                     val after = if (app == null) ConfigStore.editStock(this@QuickPanelActivity, false) { c -> c.copy(stockOther = m) }
                         else ConfigStore.editStock(this@QuickPanelActivity, false) { c -> c.copy(stockApps = c.stockApps + (app to m)) }
-                    if (after == null) { recreate(); return@setOnClickListener }   // stock no longer in force (R11.7)
+                    if (after == null) { recreate(); return false }   // stock no longer in force (R11.7)
                     config = config.copy(stockApps = after.file.stockApps, stockOther = after.file.stockOther, stockSystem = after.file.stockSystem)   // what the file now says (R9.10)
+                    return after.applied
+                }
+                setOnClickListener {
+                    if (ConfigStore.inForce(this@QuickPanelActivity)) { recreate(); return@setOnClickListener }   // the profile changed under the panel (R8.11, R9.1)
+                    if (app == null) save() else { EinkEventService.emit(this@QuickPanelActivity, "STOCK_TEMP $app ${m.key}"); stockNow = m }
                     repaintAll()
+                }
+                setOnLongClickListener {
+                    if (save()) {
+                        // the saved mode is the one in force too: the bridge drops any other picked for now
+                        if (app != null) { EinkEventService.emit(this@QuickPanelActivity, "STOCK_TEMP $app ${m.key}"); stockNow = null }
+                        android.widget.Toast.makeText(applicationContext, "${m.title} saved for ${if (app == null) "other apps" else label(app)}", android.widget.Toast.LENGTH_SHORT).show()
+                    } else android.widget.Toast.makeText(applicationContext, "Not saved, try again", android.widget.Toast.LENGTH_SHORT).show()
+                    repaintAll(); true
                 }
             })
         }
-        val paint = { val cur = (if (app == null) config.stockOther else stockModeOf(this, config, app)).key; for (i in 0 until row.childCount) { val b = row.getChildAt(i) as TextView; val on = b.tag == cur; b.background = outline(on, 8); b.setTextColor(if (on) paper else ink) } }
+        val paint = { title.text = "Refresh · ${if (app == null) "Other apps" else label(app)} · Default: ${saved().title}"
+            val cur = (stockNow ?: saved()).key; for (i in 0 until row.childCount) { val b = row.getChildAt(i) as TextView; val on = b.tag == cur; b.background = outline(on, 8); b.setTextColor(if (on) paper else ink) } }
         paint(); repaints += paint
         parent.addView(row)
     }

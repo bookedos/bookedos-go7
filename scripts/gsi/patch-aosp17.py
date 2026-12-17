@@ -370,7 +370,10 @@ CP4A_INPUTS = f"{BASE}/downloads/gsi/cp4a-inputs-20261114"
 # arrived. Was 2fdd49c2f6b7.
 # 2026-12-14c: epdbridge 6bfb8b943a5d, EpdSettings 77578215cca6 (0.1.20): Regal offered to system apps too (the owner:
 # "give all three"; stock 4.3.1 gave them HD and Speed only). Were bdfa196af783, 7610aaa7cf8b.
-CP4A_INPUT_PINS = {"epdbridge": "6bfb8b943a5d", "EpdSettings.apk": "77578215cca6", "BookedKeyboard.apk": "66033a20157d",
+# 2026-12-15: epdbridge c1fea5f9bd58, EpdSettings ec826fb9438c (0.1.21): our Fast and Auto beside Regal, HD and Speed; on the Quick
+# Panel a tap picks a mode until the app is left, a hold saves it as the app's default; a fresh install starts in Regal
+# (stock_system / stock_other in epd.conf.default). Were 6bfb8b943a5d, 77578215cca6.
+CP4A_INPUT_PINS = {"epdbridge": "c1fea5f9bd58", "EpdSettings.apk": "ec826fb9438c", "BookedKeyboard.apk": "66033a20157d",
                    "BookedReader.apk": "9004003255e5",   # 2026-11-18: Status Line Options rebuilt (was 4300cc186578).   # 2026-11-17b: the contents show a bookmark on the chapter holding it, Libby and local books (was d5370cc315f7). 2026-11-17: Libby contents list the chapters inside a file (The Curious Incident), chapter numbers told from numbered lists by their markup (was 2a1a57f86316). 2026-11-16: Libby covers fetched after linking, Jump to bookmark from the first look (was bd3e202a75fc). 2026-11-14: Libby footnotes, menu X, Text sheet X, menu paint then clean, shelf return + open end on the dark table, covers deep-cleaned row by row
                    "BookedNotes.apk": "459d75fd1129",   # 2026-11-14: dark notes, finished-stroke picture, undo/erase pictures; lasso pen-down fast update, dotted lasso icon
                    "BookedClock.apk": "d030a415f399",   # 2026-11-14: the themed (dock) icon without its box, as are E-Ink Settings, reader and notes

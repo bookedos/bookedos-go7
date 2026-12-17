@@ -52,13 +52,16 @@ enum class Mode(val key: String, val title: String, val blurb: String, val hidde
 
 data class AppMode(val pkg: String, val mode: Mode)
 
-/* 2026-12-12: the Go 7's own 4.3.1 refresh modes, the default refresh profile (the bridge's stock_* keys). Regal is
-   offered to apps that are not part of the system only, as on 4.3.1. Names and order as Boox shows them. */
+/* 2026-12-12: the Go 7's own 4.3.1 refresh modes (Regal, HD, Speed), the default refresh profile (the bridge's stock_* keys),
+   names and order as Boox shows them. Fast and Auto since 2026-12-15 are our own, the experimental refresh's Fast and Auto
+   (RefreshStyle) offered beside them. */
 enum class StockMode(val key: String, val title: String) {
-    REGAL("regal", "Regal"), HD("hd", "HD"), SPEED("speed", "Speed");
+    REGAL("regal", "Regal"), HD("hd", "HD"), SPEED("speed", "Speed"), FAST("fast", "Fast"), AUTO("auto", "Auto");
     companion object {
         fun fromKey(k: String): StockMode? = entries.firstOrNull { it.key == k }
-        /** the modes offered to an app: all three for every app since 2026-12-14 (stock 4.3.1 gave system apps HD and Speed only) */
+        /** the mode picked for [pkg] for now, from the bridge's stock_temp=<pkg>:<mode> state line; null when there is none */
+        fun temporary(stateValue: String?, pkg: String): StockMode? = stateValue?.takeIf { it.substringBeforeLast(':', "") == pkg }?.let { fromKey(it.substringAfterLast(':')) }
+        /** the modes offered to an app: every one for every app since 2026-12-14 (stock 4.3.1 gave system apps HD and Speed only) */
         @Suppress("UNUSED_PARAMETER") fun offered(system: Boolean) = entries.toList()
     }
 }

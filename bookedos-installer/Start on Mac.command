@@ -7,7 +7,9 @@ DIR="$(cd "$(dirname "$0")" && pwd -P)" || exit 1
 SRC="$DIR/installer-files"; [ -f "$SRC/bookedos.py" ] || SRC="$DIR"
 cd "$SRC" || exit 1
 # Files that came in a download carry macOS's quarantine flag, which stops this folder's own Python and USB
-# library from loading. They are the installer's own files: take the flag off them.
+# library from loading. They are the installer's own files: take the flag off them. macOS does not take it off a
+# read-only file, and the USB library was one in kits up to 1.1.11 (a user's log, 2026-12-16): make them writable first.
+chmod -R u+w "$SRC/payload/runtime" "$SRC/payload/python" 2>/dev/null
 xattr -dr com.apple.quarantine "$DIR" 2>/dev/null
 case "$(uname -m)" in
   arm64) BUNDLED="$SRC/payload/python/macos-arm64/bin/python3.12" ;;

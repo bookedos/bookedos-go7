@@ -8,6 +8,7 @@ Reads and writes are in bytes at absolute offsets of the eMMC user area (physica
 """
 import hashlib
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -19,6 +20,11 @@ MAX_CHUNK = 16 << 20       # bytes per firehose read or program call
 ERASE_STEP = 1 << 30       # bytes per erase command
 ERASE_WAIT = 180           # seconds the loader has to answer one
 READ_WAIT = 120            # seconds the loader has for each answer of a read, and for any pause in its data
+READ_TRIES = 4             # times one read is asked for when the loader answers it with a refusal
+READ_PAUSE = 1.0           # seconds before a refused read is asked for again, longer each time
+DIGEST_WAIT = 60           # seconds the loader has to answer one checksum (16 MiB took 0.13 s on a real Go 7)
+DIGEST_MIN, DIGEST_MAX = 1 << 20, 256 << 20      # the sizes proven on one (2026-12-16); other lengths are read
+REFUSED = object()         # _read_raw: the loader itself said no, so the line is in step and can take another command
 
 
 # Interface claims the USB stack refused in this process (newest last). The EDL tool swallows a refused claim and
@@ -106,6 +112,9 @@ class _held_interrupt:
 
 
 class Session:
+    digest_ok = None           # the loader's own checksum: None not tried yet, False not to be used, True proven here
+    digest_mark = None         # a file that says this computer met a loader that went silent on one
+
     def __init__(self, site: Path, loader: Path, loader_sha256: str, vid: int, pid: int, unit: str = "",
                  model_ok=None, log=print):
         self.site, self.loader, self.loader_sha = site, loader, loader_sha256
@@ -240,12 +249,34 @@ class Session:
         step = MAX_CHUNK // SECTOR
         while count:
             n = min(step, count)
-            data = self._call(lambda: self._read_raw(start, n), lambda r: r is not None and len(r) == n * SECTOR,
-                              f"reading {n} sectors at sector {start}")
+            data = self._read_patient(start, n)
             out += data
             start += n
             count -= n
         return bytes(out)
+
+    def _read_patient(self, start: int, n: int) -> bytes:
+        """One read, asked for again when the loader answers it with a refusal. Now and then a loader
+        refuses one read after all its data came, an hour into a job, with the tablet still connected (two users' logs,
+        BK-UBFCF8 and BK-3DWQJT, December 2026): one refusal ended a whole install or restore. A read
+        changes nothing, and a refusal is a complete answer, so the same connection can take the command again. What a
+        refused read sent is thrown away. Silence, or a line that is gone, still ends the session at once."""
+        what = f"reading {n} sectors at sector {start}"
+        for left in range(READ_TRIES - 1, -1, -1):
+            r = self._call(lambda: self._read_raw(start, n),
+                           lambda r: (r is REFUSED and left > 0) or (isinstance(r, bytes) and len(r) == n * SECTOR), what)
+            if r is not REFUSED:
+                if left < READ_TRIES - 1:
+                    self.log(f"read at sector {start}: complete on try {READ_TRIES - left}")
+                return r
+            time.sleep(READ_PAUSE * (READ_TRIES - left))
+            self._call(self._settle, what=what)
+
+    def _settle(self):
+        """Take in whatever the loader still says, until it is quiet, so it is not read as the next command's answer."""
+        end = time.monotonic() + 10
+        while self.fh.cdc.read(timeout=None) and time.monotonic() < end:
+            pass
 
     def _answer(self, wait: float, what: str):
         """Read the loader's next <response>, giving it `wait` seconds. The tool's own waits give up after about four
@@ -291,7 +322,7 @@ class Session:
             return None
         if r.get("value") != "ACK":
             self.log(f"read at sector {start}: the loader refused the command after {ta:.1f} s: {raw[:200]!r}")
-            return None
+            return REFUSED
         fh.cdc.xmlread = False
         buf = bytearray(); left = n * SECTOR; quiet = None
         try:
@@ -316,12 +347,69 @@ class Session:
         if r is None:
             return None
         if r.get("value") != "ACK":
-            self.log(f"read at sector {start}: all data in after {td:.1f} s, then the loader answered {raw[:120]!r}")
-            return None
+            self.log(f"read at sector {start}: all data in after {td:.1f} s, then the loader answered {raw[:300]!r}")
+            return REFUSED
         if took > 3:
             self.log(f"read at sector {start}: slow but complete, {took:.1f} s "
                      f"(command {ta:.1f} s, data {td - ta:.1f} s, closing answer {took - td:.1f} s)")
         return bytes(buf)
+
+    # -- the loader's own SHA-256 of a range: it reads its storage at about 127 MiB/s, the cable carries 18 to 40
+    def digest(self, offset: int, length: int):
+        """The tablet's own SHA-256 of a range (hex), or None when it is not to be relied on: then the range is read.
+        Asked for 1 GiB with the tool's four seconds of patience it left a loader dead (2026-11-11); in small pieces
+        and given time, 3,751 of 3,751 were answered on a real Go 7, and the 12 compared with a read were right
+        (2026-12-16). So it is proven on every connection first, and never asked again after a refusal."""
+        if not DIGEST_MIN <= length <= DIGEST_MAX or self.digest_ok is False:
+            return None
+        if self.digest_ok is None:
+            self.digest_ok = False
+            known = getattr(self.fh, "supported_functions", None)
+            if known and "getsha256digest" not in known:
+                self.log("tablet checksum: this loader has none")
+            elif self.digest_mark is not None and Path(self.digest_mark).exists():
+                self.log("tablet checksum: not used, a tablet went silent on one before")
+            else:
+                said = self._digest(0, DIGEST_MIN)
+                self.digest_ok = said is not None and said == hashlib.sha256(self.read(0, DIGEST_MIN)).hexdigest()
+                self.log("tablet checksum: " + ("works" if self.digest_ok else "not used, it does not match a read" if said else "not used"))
+            if not self.digest_ok:
+                return None
+        return self._digest(offset, length)
+
+    def _digest(self, offset: int, length: int):
+        start, n = self._span(offset, length)
+        r = self._call(lambda: self._digest_raw(start, n), lambda r: r is not None,
+                       "asking the tablet for a checksum")
+        if r is not REFUSED:
+            return r
+        self.digest_ok = False
+        self._call(self._settle, what="asking the tablet for a checksum")
+        return None
+
+    def _digest_raw(self, start: int, n: int):
+        """The loader's answer to one checksum: the hex, REFUSED for any complete answer without one, None for silence."""
+        fh, t0 = self.fh, time.monotonic()
+        fh.cdc.flush()
+        fh.cdc.xmlread = True
+        fh.cdc.write(bytes(f'<?xml version="1.0" ?><data><getsha256digest SECTOR_SIZE_IN_BYTES="{fh.cfg.SECTOR_SIZE_IN_BYTES}"'
+                           f' num_partition_sectors="{n}" physical_partition_number="0" start_sector="{start}"/>\n</data>', "utf-8"))
+        raw, r = self._answer(DIGEST_WAIT, f"checksum at sector {start}")
+        if r is None:
+            if self.digest_mark is not None and time.monotonic() - t0 > DIGEST_WAIT * 0.9:     # silent, not unplugged
+                try:
+                    Path(self.digest_mark).parent.mkdir(exist_ok=True)
+                    Path(self.digest_mark).write_text("A tablet did not answer a checksum; backups read everything twice instead.\n")
+                except OSError:
+                    pass
+            return None
+        got = {g.decode().lower() for g in re.findall(rb"Digest\s+([0-9A-Fa-f]{64})(?![0-9A-Fa-f])", raw)}
+        if self.digest_ok is not True:                  # the first answer of a connection goes into the log whole
+            self.log(f"checksum at sector {start}: the loader answered {raw[:1500]!r}")
+        if r.get("value") != "ACK" or len(got) != 1:
+            self.log(f"checksum at sector {start}: no single checksum in the answer {raw[:1500]!r}")
+            return REFUSED
+        return got.pop()
 
     def program(self, offset: int, data: bytes):
         start, count = self._span(offset, len(data))

@@ -553,7 +553,7 @@ private fun stockTitle(ctx: android.content.Context, config: Config, scope: Stri
 /** Apps that schedule their own refresh in both profiles (epdbridge.c owned_pkgs, selfclean_pkgs): no stock mode applies. */
 val STOCK_MANAGED = setOf("com.bookedos.inknotes", "com.bookedos.reader")
 
-// The Go 7's own 4.3.1 modes (2026-12-12), the default: Regal for apps that are not part of the system, HD, Speed.
+// The Go 7's own 4.3.1 modes (2026-12-12), Regal, HD and Speed, and our Fast and Auto beside them (2026-12-15).
 @Composable
 private fun StockRefresh(activity: ComponentActivity, config: Config, scope: String, updateStock: ((Config) -> Config) -> Boolean) {
     Spacer(Modifier.height(8.dp))

@@ -380,6 +380,13 @@ int main(void) {
       CHECK("stock Speed: always live", stock_live(SPEED, 0, 0, 5000, 0));
       CHECK("stock HD: live while dragging and until 1 s after the last drag frame", stock_live(HD, 1, 1, 5000, 0) && stock_live(HD, 1, 0, 5999, 5000) && !stock_live(HD, 1, 0, 6000, 5000));
       CHECK("stock HD: no drag, no live; the switch off, never live", !stock_live(HD, 1, 0, 5000, 0) && !stock_live(REGAL, 0, 1, 5000, 4999));
+      /* our Fast and Auto beside them, and a mode picked for now (2026-12-15) */
+      { enum { FAST = 3, AUTO = 4 };
+        CHECK("stock: Fast and Auto are honoured as a rule and as a default, not before the class is known", stock_resolve(STOCK_CLASS_OTHER, FAST, REGAL, REGAL) == FAST && stock_resolve(STOCK_CLASS_SYSTEM, UNSET, AUTO, REGAL) == AUTO && stock_resolve(STOCK_CLASS_UNKNOWN, AUTO, REGAL, REGAL) == HD);
+        CHECK("picked for now: holds in its app while the saved mode stays", stock_temp_holds(1, 0, REGAL, REGAL));
+        CHECK("picked for now: a newly saved mode for the app ends it", !stock_temp_holds(1, 0, REGAL, FAST));
+        CHECK("picked for now: waits under our panel, the shade or the lock screen", stock_temp_holds(0, 1, REGAL, HD));
+        CHECK("picked for now: another app in front ends it", !stock_temp_holds(0, 0, REGAL, REGAL)); }
     }
     printf("%d cases, %d failed\n", cases, fails);
     return fails ? 1 : 0;

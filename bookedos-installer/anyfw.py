@@ -265,6 +265,18 @@ def after_a_lost_connection(ui, folder_name: str = ""):
     ui.say("   5. If it stops again, send the log (the next question) with a way to reach you.")
 
 
+def after_a_loss_unwritten(ui):
+    """The tablet left USB before anything was written (2026-12-16, a user's tablet left twice, 16 and 18 minutes in: the
+    installer said only which read had failed)."""
+    ui.say("")
+    ui.say("  The connection to the tablet was lost. Nothing on the tablet was changed. What to do now:")
+    ui.say("   1. Plug the cable straight into another USB port of this computer (no hub, no front-panel or dock port),")
+    ui.say("      and use another cable if you have one. Lay the tablet down and do not move the cable.")
+    ui.say("   2. Charge the tablet to 80% or more on a wall charger, and keep the computer awake.")
+    ui.say("   3. Hold the tablet's POWER button about 20 seconds until it restarts, then start again. The backup is made")
+    ui.say(f"      from the start: a folder in backups that holds {takecapture.MARKER} can be deleted.")
+
+
 def note_loss(ui, env, s, opened, e):
     """Evidence for a connection that went away, in the log only: how long it had been open and what is on the bus now."""
     if not isinstance(e, sessmod.SessionLost):
@@ -336,6 +348,8 @@ class Install:
             return self.session_factory(unit)
         s = sessmod.Session(self.site, Path(self.env.loader), self.loader_sha, self.vid, self.pid, unit=unit,
                             log=self.ui.log)
+        import bookedos
+        s.digest_mark = bookedos.STATE / "no-tablet-checksum"
         try:
             return s.open(self._count)
         except sessmod.SessionError as e:
@@ -402,7 +416,10 @@ class Install:
             ui.bad("is not known whether this tablet is partly written. Start again.")
         else:
             ui.info("BookedOS is written and complete" if self.done else "nothing was written to the tablet")
+            dropped = self.s is not None and self.s.lost and not self.done
             self._end(restart=True)
+            if dropped:
+                after_a_loss_unwritten(ui)
         return ""
 
     def _final_check(self, w, expected, protected):
@@ -440,11 +457,12 @@ class Install:
         ui.head(f"Install {man.get('display', 'BookedOS')}")
         storage_ready(self.backups_root)   # before the tablet is asked for, not an hour into it
         ui.say("  1. The tablet is checked: only firmware this installer knows is changed.")
-        ui.say("  2. The whole tablet is copied to this computer and read twice: 1 hour 15 minutes to 2 hours 15 minutes. The copy takes")
-        ui.say("     4 GB for a nearly empty tablet, up to about 55 GB for a full one.")
+        ui.say("  2. The whole tablet is copied to this computer and checked: about 15 minutes for a nearly empty tablet, about an")
+        ui.say("     hour for a full one (more on a tablet that cannot check its own storage). The copy takes 4 GB for a nearly")
+        ui.say("     empty tablet, up to about 55 GB for a full one.")
         ui.say("  3. BookedOS is written, every write read back, and checked once more before the restart.")
         ui.say("  Your personal data is wiped from the tablet; the backup holds it.")
-        ui.say("  Step 3 takes about 25 minutes, all of it 2 to 3 and a half hours. Charge the tablet to 80% or more first, plug")
+        ui.say("  Step 3 takes about 25 minutes, all of it about 50 minutes for a nearly empty tablet. Charge the tablet to 80% or more first, plug")
         ui.say("  the cable straight into this computer and leave it alone, and keep the computer awake.")
         if not self.edl.wait():
             raise Stop("no EDL connection")
@@ -609,7 +627,7 @@ class Install:
 
 
 class BackupJob:
-    """Menu "Back up the tablet": the whole tablet through one owned session, read twice (the same capture Install
+    """Menu "Back up the tablet": the whole tablet through one owned session, every piece proved (the same capture Install
     takes first), then the restart. Recover puts it back on the same unit, from either slot."""
 
     def __init__(self, env, ui, edl, backups_root: Path, site: Path, loader_sha: str, vid: int, pid: int, tool: str,
@@ -621,7 +639,8 @@ class BackupJob:
     def run(self):
         ui, inst = self.ui, self.inst
         ui.head("Back up the tablet")
-        ui.say("  Every byte of the tablet is copied to this computer and read twice: 1 hour 15 minutes to 2 hours 15 minutes.")
+        ui.say("  Every byte of the tablet is copied to this computer and checked: about 15 minutes for a nearly empty tablet,")
+        ui.say("  about an hour for a full one (more on a tablet that cannot check its own storage).")
         ui.say("  The copy takes 4 GB for a nearly empty tablet, up to about 55 GB for a full one.")
         try:
             storage_ready(self.backups_root)
@@ -630,6 +649,7 @@ class BackupJob:
             return None
         if not self.edl.wait():
             return None
+        opened = time.time()
         try:
             inst.s = inst._open()
             ui.ok(f"connected (unit {diag.scrub(inst.s.unit)})")
@@ -679,8 +699,12 @@ class BackupJob:
             return None
         except Exception as e:  # noqa: BLE001 whatever went wrong, the tablet is not left in the loader
             explain(ui, e)
+            note_loss(ui, inst.env, inst.s, opened, e)
             ui.info("nothing was written to the tablet")
+            dropped = inst.s is not None and inst.s.lost
             inst._end(restart=True)
+            if dropped:
+                after_a_loss_unwritten(ui)
             return None
 
 
@@ -722,7 +746,8 @@ class Recover:
         for pos in range(0, size, step):
             k = min(step, size - pos)
             data = cap.read(off + pos, k)
-            if s.read(off + pos, k) != data:
+            said = getattr(s, "digest", lambda *_: None)(off + pos, k)      # the tablet's own checksum, when it has one
+            if said != hashlib.sha256(data).hexdigest() if said else s.read(off + pos, k) != data:
                 log.add(op=f"{name}@{pos}", phase="intent", length=k, sha256=hashlib.sha256(data).hexdigest())
                 mark_unfinished(self.folder, self.unit)
                 self.wrote = True

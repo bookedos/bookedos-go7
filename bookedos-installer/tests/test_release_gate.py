@@ -17,6 +17,7 @@ import tempfile
 import time
 import types
 import unittest
+from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -246,7 +247,49 @@ class EveryStorageChipWipes(Gate):
         self.assertEqual(disk.differing(before), [])
 
 
+class TheTabletsOwnChecksum(Gate):
+    def test_whatever_the_loader_does_with_it_every_byte_comes_back(self):
+        """Install and Restore with a loader whose checksum is refused, wrong, or stops: the same result as with one
+        that works (every other test here)."""
+        for mode in ("refused", "wrong", "refused-later"):
+            with self.subTest(checksum=mode):
+                shutil.rmtree(self.td / "backups", ignore_errors=True)
+                disk, where = S.stock("_b")
+                before = disk.copy()
+                got, ui, _ = self.install(disk, where, "_b", digest=mode)
+                self.assertEqual(got, "verified", "\n".join(ui.lines[-12:]))
+                ok, rui, _ = self.restore(disk, session=S.Session(disk, unit=self.unit, digest=mode))
+                self.assertTrue(ok, "\n".join(rui.lines[-8:]))
+                self.assertEqual(disk.differing(before), [])
+
+    def test_a_loader_that_goes_silent_leaves_the_tablet_untouched(self):
+        disk, where = S.stock("_b")
+        before = disk.copy()
+        got, ui, sess = self.install(disk, where, "_b", digest="silent")
+        self.assertEqual((got, sess.writes, sess.resets), ("", 0, 0))
+        self.assertTrue(disk.same(before))
+        self.assertIn("then start again", "\n".join(ui.lines))
+
+
 class ALostConnection(Gate):
+    def test_a_tablet_that_leaves_during_the_backup_is_untouched_and_gets_told_what_to_do(self):
+        """2026-12-16, a user's tablet left USB 18 minutes in: the screen named a sector and said no more."""
+        disk, where = S.stock("_b")
+        before = disk.copy()
+
+        def part(session, *a, **kw):
+            session.lost = True
+            raise anyfw.sessmod.SessionLost("reading 32768 sectors at sector 4653056 failed")
+
+        with mock.patch.object(anyfw.takecapture, "_read_part", part):
+            got, ui, sess = self.install(disk, where, "_b")
+        text = "\n".join(ui.lines)
+        self.assertEqual((got, sess.writes, sess.resets), ("", 0, 0))
+        self.assertTrue(disk.same(before))
+        self.assertIn("nothing was written to the tablet", text)
+        self.assertIn("another USB port", text)
+        self.assertIn("then start again", text)
+
     def lost(self, **session):
         shutil.rmtree(self.td / "backups", ignore_errors=True)
         disk, where = S.stock("_b")

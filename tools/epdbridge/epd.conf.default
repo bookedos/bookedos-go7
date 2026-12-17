@@ -70,3 +70,5 @@ wave_dither=1
 scroll_finish_ms=80
 scroll_finish_wave=5
 scroll_finish_cap=0
+stock_system=regal
+stock_other=regal

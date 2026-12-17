@@ -200,8 +200,32 @@ class ConfigTest {
 
     // the stock refresh profile (2026-12-12)
     @Test
-    fun noProfileKeyMeansStockAndItsDefaults() {
+    fun aFreshInstallStartsInRegalForEveryApp() {
         val c = Config.parse(shippedDefault.readText())
+        assertFalse(c.refreshExperimental)
+        assertEquals(StockMode.REGAL, c.stockSystem); assertEquals(StockMode.REGAL, c.stockOther); assertTrue(c.stockApps.isEmpty())
+        val hd = Config.parse(Config.replaceStockLines(shippedDefault.readText(), c.copy(stockSystem = StockMode.HD, stockOther = StockMode.SPEED)))
+        assertEquals("the old defaults chosen on a fresh install are kept", StockMode.HD to StockMode.SPEED, hd.stockSystem to hd.stockOther)
+    }
+
+    @Test
+    fun fastAndAutoAreSavedForAnAppAndForTheDevice() {
+        val out = Config.replaceStockLines("cold=3\n", Config.parse("cold=3\n").copy(stockApps = mapOf("com.example.a" to StockMode.AUTO), stockOther = StockMode.FAST))
+        assertTrue("stock_app=com.example.a:auto" in out.lines() && "stock_other=fast" in out.lines())
+        val c = Config.parse(out)
+        assertEquals(StockMode.FAST, c.stockOther); assertEquals(StockMode.AUTO, c.stockApps["com.example.a"])
+    }
+
+    @Test
+    fun theModePickedForNowIsReadForItsOwnAppOnly() {
+        assertEquals(StockMode.FAST, StockMode.temporary("com.example.a:fast", "com.example.a"))
+        assertNull(StockMode.temporary("com.example.a:fast", "com.example.b"))
+        assertNull(StockMode.temporary("", "com.example.a")); assertNull(StockMode.temporary(null, "com.example.a"))
+    }
+
+    @Test
+    fun noProfileKeyMeansStockAndItsDefaults() {
+        val c = Config.parse("cold=3\n")   // a device set up before 2026-12-15 keeps what it had
         assertFalse(c.refreshExperimental)
         assertEquals(StockMode.HD, c.stockSystem); assertEquals(StockMode.SPEED, c.stockOther)
         assertEquals(20, c.stockGcTaps); assertTrue(c.stockDragSpeed); assertTrue(c.stockApps.isEmpty())
