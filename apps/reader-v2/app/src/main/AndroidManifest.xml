@@ -1,0 +1,109 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The network is used for OPDS catalogs the user adds (Settings, Catalogs), the online dictionary, and plugins the
+         user switches on (Settings, Plugins: Libby, over https only). Nothing is fetched until one of those is used.
+         Cleartext is allowed because Calibre's content server on a home LAN is plain HTTP. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- "Quiet while reading" (Settings, off by default): lists the app on Android's Do Not Disturb access screen, where
+         the person grants it; the app then keeps one Do Not Disturb rule of its own, on only while a book is in front -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <!-- "Quiet while reading" only: a reboot mid-book starts the app, which switches its Do Not Disturb rule off
+         (ui/QuietReceiver, enabled only while the setting is on) -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Delete on the shelf (long-press a book): the original file is deleted with the copy. A file of the device's
+         storage that no grant reaches (a download picked with Android's picker) is deleted by its path with All files
+         access, which an app on the system image (BookedOS) holds from the start and a hand-installed copy is given in
+         Settings > Apps > Special app access > All files access. Nothing else reads or writes through it. -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+
+    <application
+        android:usesCleartextTraffic="true"
+        android:enableOnBackInvokedCallback="false"
+        android:name=".ReaderApp"
+        android:allowBackup="true"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:hardwareAccelerated="true"
+        android:largeHeap="true"
+        android:theme="@style/Theme.Reader">
+        <activity android:name=".ui.LibraryActivity" android:exported="true"
+            android:configChanges="keyboardHidden|screenSize|smallestScreenSize|screenLayout|orientation">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- open a book from a file manager or another app -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="application/epub+zip" />
+                <data android:mimeType="application/x-mobipocket-ebook" />
+                <data android:mimeType="application/vnd.amazon.ebook" />
+                <data android:mimeType="application/x-fictionbook+xml" />
+                <data android:mimeType="application/x-cbz" />
+                <data android:mimeType="application/vnd.comicbook+zip" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="text/html" />
+            </intent-filter>
+        </activity>
+        <!-- uiMode: the system's night mode (Battery Saver turns it on) must not reopen the book; the app's own Dark App
+             is separate from it and nothing here reads the system's -->
+        <activity android:name=".ui.ReaderActivity" android:exported="false" android:launchMode="singleTop"
+            android:configChanges="keyboardHidden|screenSize|smallestScreenSize|screenLayout|uiMode" />
+        <activity android:name=".ui.SettingsActivity" android:exported="false" />
+        <activity android:name=".ui.CatalogActivity" android:exported="false" />
+        <!-- Add books: Local, Libby, Web Catalog (2026-09-24) -->
+        <activity android:name=".ui.AddBooksActivity" android:exported="false" />
+        <!-- Libby's screen: its search, browse, filter, loans, holds and libraries. Turning the reader keeps results and a
+             search under way rather than starting the screen again -->
+        <activity android:name=".plugin.libby.LibbyActivity" android:exported="false"
+            android:configChanges="keyboardHidden|screenSize|smallestScreenSize|screenLayout|orientation" />
+        <activity android:name=".ui.DictionariesActivity" android:exported="false" />
+        <!-- a Libby loan read inside the app, in Libby's own reader. The keyboard (Search, a note) never resizes it:
+             Libby lays its pages out again on a resize and puts back the place it had, undoing a jump made meanwhile.
+             uiMode: a system night-mode switch would load Libby's reader again over the network -->
+        <!-- Libby's reader run unseen to download a loan for offline reading (2026-10-16): see-through, out of Recents -->
+        <activity android:name=".plugin.libby.LibbyDownloadActivity" android:exported="false"
+            android:theme="@style/Theme.Reader.Unseen" android:excludeFromRecents="true" android:noHistory="false"
+            android:windowSoftInputMode="adjustNothing"
+            android:configChanges="keyboardHidden|screenSize|smallestScreenSize|screenLayout|orientation|uiMode" />
+        <activity android:name=".plugin.libby.LibbyReadActivity" android:exported="false"
+            android:theme="@style/Theme.Reader.Unseen"
+            android:windowSoftInputMode="adjustNothing"
+            android:configChanges="keyboardHidden|screenSize|smallestScreenSize|screenLayout|orientation|uiMode" />
+        <!-- turning the reader keeps the code and its countdown going rather than starting the screen again -->
+        <activity android:name=".plugin.libby.LibbyAccountActivity" android:exported="false"
+            android:configChanges="keyboardHidden|screenSize|smallestScreenSize|screenLayout|orientation" />
+        <!-- signing a library card in: the keyboard makes room for the fields, and turning the reader keeps what was
+             typed (and the library's own page, when one is open) rather than starting the screen again -->
+        <activity android:name=".plugin.libby.LibbySignInActivity" android:exported="false"
+            android:windowSoftInputMode="adjustResize|stateHidden"
+            android:configChanges="keyboardHidden|screenSize|smallestScreenSize|screenLayout|orientation" />
+        <!-- "Quiet while reading": an update or a reboot while a book was open leaves the app's Do Not Disturb rule on with
+             nothing running to end it; this starts the app, whose start switches it off (Quiet.appStarted). Off here and
+             switched on with the setting (Quiet.watchRestarts), so with the setting off nothing starts the app. -->
+        <service android:name=".plugin.libby.LibbyKeepLinked" android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver android:name=".ui.QuietReceiver" android:exported="false" android:enabled="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+        <!-- exported notes and settings are handed to other apps through this -->
+        <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.files" android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
+        </provider>
+        <!-- Toggled by the display service when Dark theme changes (epdbridge.c icon_refresh, 2026-10-12): the launcher keeps
+             each icon as it drew it, and a change to this package has it draw ours again in the theme's colours. Never
+             shown (no launcher entry), never started (not exported). -->
+        <activity-alias android:name=".IconRefresh" android:targetActivity=".ui.LibraryActivity" android:exported="false" android:enabled="true" />
+    </application>
+</manifest>
