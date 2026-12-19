@@ -21,7 +21,7 @@ object Opds {
 
     class Link(val rel: String, val href: String, val type: String, val title: String)
 
-    class Entry(val id: String, val title: String, val author: String, val summary: String, val links: List<Link>) {
+    class Entry(val id: String, val title: String, val author: String, val summary: String, val links: List<Link>, val subjects: List<Subject> = emptyList(), val description: String = summary) {
         /** A feed to browse into (a folder), as opposed to a book. */
         val navigation: Link? = links.firstOrNull { it.type.contains("atom+xml") && !it.rel.contains("acquisition") && it.rel != "alternate" && !it.rel.contains("image") }
         /** The downloadable files, best first: EPUB, then the other formats the reader opens. */
@@ -111,18 +111,23 @@ object Opds {
         val p = Xml.newPullParser(); p.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true); p.setInput(input, null)
         var feedTitle = ""; var next: String? = null; var search: String? = null
         val entries = ArrayList<Entry>()
+        var subjects = ArrayList<Subject>()
         var inEntry = false
         var id = ""; var title = ""; var author = ""; var summary = ""; var links = ArrayList<Link>(); var inAuthor = false
         fun text(): String = try { p.nextText().trim() } catch (_: Exception) { "" }
         while (p.next() != XmlPullParser.END_DOCUMENT) {
             when (p.eventType) {
                 XmlPullParser.START_TAG -> when (p.name) {
-                    "entry" -> { inEntry = true; id = ""; title = ""; author = ""; summary = ""; links = ArrayList() }
+                    "entry" -> { inEntry = true; subjects = ArrayList(); id = ""; title = ""; author = ""; summary = ""; links = ArrayList() }
                     "title" -> if (inEntry) title = text() else if (feedTitle.isEmpty()) feedTitle = text()
                     "id" -> if (inEntry) id = text()
                     "author" -> inAuthor = true
                     "name" -> if (inEntry && inAuthor) { val n = text(); author = if (author.isEmpty()) n else "$author, $n" }
-                    "summary", "content" -> if (inEntry && summary.isEmpty()) summary = text().take(400)
+                    "summary", "content" -> if (inEntry && summary.isEmpty()) summary = text().take(32000)
+                    "category" -> if (inEntry) {
+                        val term = p.getAttributeValue(null, "term").orEmpty()
+                        subjects.add(Subject(p.getAttributeValue(null, "label") ?: term, p.getAttributeValue(null, "scheme").orEmpty(), term))
+                    }
                     "link" -> {
                         val l = Link(p.getAttributeValue(null, "rel") ?: "", resolve(baseUrl, p.getAttributeValue(null, "href") ?: ""), p.getAttributeValue(null, "type") ?: "", p.getAttributeValue(null, "title") ?: "")
                         if (inEntry) links.add(l)
@@ -133,7 +138,7 @@ object Opds {
                     }
                 }
                 XmlPullParser.END_TAG -> when (p.name) {
-                    "entry" -> { inEntry = false; entries.add(Entry(id, title, author, summary, links)) }
+                    "entry" -> { inEntry = false; entries.add(Entry(id, title, author, summary.take(400), links, subjects, summary)) }
                     "author" -> inAuthor = false
                 }
             }

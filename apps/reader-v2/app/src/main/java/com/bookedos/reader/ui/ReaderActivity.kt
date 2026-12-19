@@ -194,6 +194,9 @@ class ReaderActivity : Activity(), ScreenCleans.CleansItself {
             b.pixelsPerPoint = dpi / 72f
             opened = b
             placeSaved()
+            // Stamp a successful open before a quick Back can return to the library.
+            // Recreating this activity and saving a page are not new opens.
+            if (savedInstanceState == null || record.opened == 0L) record.opened = db.recordOpen(id)
             main.post { if (!isDestroyed) { previewFirst(b); book = b; relayout(restore = true) } }
         }
     }
@@ -424,6 +427,7 @@ class ReaderActivity : Activity(), ScreenCleans.CleansItself {
     /** The page the screen waits for (-1: none) and how to present it when it lands. Read by the engine to skip the rest. */
     @Volatile private var wanted = -1
     private var wantedClean = false; private var wantedDirection = 1
+    private var wantedTurn = false
     /**
      * The neighbours being prefetched: a turn onto one waits for it instead of rendering it a second time. Two at most,
      * one each side, since onStart draws both again after [dropNeighbours] (follow-up, 2026-09-26).
@@ -433,15 +437,15 @@ class ReaderActivity : Activity(), ScreenCleans.CleansItself {
     private var lastDirection = 1
 
     /** Put page [idx] on the glass, rendering it if it is not cached, then prefetch its neighbour. */
-    private fun show(idx: Int, clean: Boolean = false, direction: Int = 1) {
+    private fun show(idx: Int, clean: Boolean = false, direction: Int = 1, turn: Boolean = false) {
         val b = book ?: return
         if (pageCount <= 0) return
         pageIndex = idx.coerceIn(0, pageCount - 1)
         lastDirection = direction
         val cached = cache[pageIndex]
-        if (cached != null) { wanted = -1; turnFromCache = true; present(cached, clean); prefetch(direction); return }
+        if (cached != null) { wanted = -1; turnFromCache = true; present(cached, clean, turn); prefetch(direction); return }
         turnFromCache = false
-        wanted = pageIndex; wantedClean = clean; wantedDirection = direction
+        wanted = pageIndex; wantedClean = clean; wantedDirection = direction; wantedTurn = turn
         // the neighbour is already on its way: it is presented when it lands (landed), not rendered twice
         if (pageIndex in prefetching) return
         inflight?.abort()
@@ -472,7 +476,7 @@ class ReaderActivity : Activity(), ScreenCleans.CleansItself {
     /** A render or a prefetch has come back: cached, and on the glass if it is the page the screen waits for. */
     private fun landed(r: Rendered) {
         putCache(r.index, r)
-        if (r.index == wanted) { wanted = -1; present(r, wantedClean); prefetch(wantedDirection) }
+        if (r.index == wanted) { wanted = -1; present(r, wantedClean, wantedTurn); prefetch(wantedDirection) }
     }
 
     private fun putCache(idx: Int, r: Rendered) {
@@ -495,7 +499,7 @@ class ReaderActivity : Activity(), ScreenCleans.CleansItself {
                 if (gen != generation) { r?.bitmap?.recycle(); return@post }
                 prefetching.remove(next)
                 when {
-                    r == null -> if (next == wanted) show(next, wantedClean, wantedDirection)   // it failed: render it on demand after all
+                    r == null -> if (next == wanted) show(next, wantedClean, wantedDirection, wantedTurn)   // it failed: render it on demand after all
                     cache.containsKey(next) -> r.bitmap.recycle()
                     else -> landed(r)
                 }
@@ -583,7 +587,7 @@ class ReaderActivity : Activity(), ScreenCleans.CleansItself {
     /** Something changed under a sheet (the Text panel, PDF View, a clean that fell due): one clean when it is closed. */
     private var sheetDirty = false
 
-    private fun present(r: Rendered, clean: Boolean) {
+    private fun present(r: Rendered, clean: Boolean, turn: Boolean) {
         // the sheet whose row asked for a page goes in the frame of the page that lands (jumpFromSheet), before anything
         // below asks whether a sheet is up: the page's clean goes with it, not to a close still to come
         sheetLeaving?.let { s -> sheetLeaving = null; if (sheet === s) { sheet = null; root.removeView(s) } }
@@ -622,9 +626,11 @@ class ReaderActivity : Activity(), ScreenCleans.CleansItself {
         // flash, light or dark. The daemon's own every-10 clean stands aside for this app, and it now holds this request
         // through a side-button page hold instead of dropping it. Dark pages no longer flash on every turn: that was the
         // "refreshes every time" on tap turns (dark mode forced CLEAN each turn; button turns dropped it).
-        turnsSinceClean++
+        // Reader counts actual turns only. Opening a book or reflowing a page is not a turn.
+        val countTurn = turn && !samePage
+        if (countTurn) turnsSinceClean++
         val every = prefs.cleanEvery
-        val periodic = every > 0 && turnsSinceClean >= every
+        val periodic = countTurn && every > 0 && turnsSinceClean >= every
         var wantClean = clean || (cleanOnLanding && sheet == null) || periodic
         // the page a dialog's answer asked for: the dialog's clean, held for it (PanelClean.hold), is this page's one
         // clean, the periodic one included, so the count starts again
@@ -645,7 +651,7 @@ class ReaderActivity : Activity(), ScreenCleans.CleansItself {
         val overPreview = landingOverPreview && page.statusTexts == previewStatus
         if (landingOverPreview) previewStatus = null
         landingOverPreview = false
-        val posted = if (overPreview) false else requestPageUpdate(q)
+        val posted = if (overPreview) false else requestPageUpdate(q, userClean = periodic && q != UpdateQuality.TEXT)
         releaseDialogClean()
         saveProgressSoon()
         if (openedAt > 0) { Log.i(TAG, "first page on screen ${SystemClock.elapsedRealtime() - openedAt} ms after open"); openedAt = 0 }
@@ -931,7 +937,7 @@ class ReaderActivity : Activity(), ScreenCleans.CleansItself {
         if (prefs.darkMode) backend.turnHint()
         offX = 0f; offY = 0f; turnAt = SystemClock.elapsedRealtime()
         atRest(next)
-        show(next, direction = if (delta < 0) -1 else 1)
+        show(next, direction = if (delta < 0) -1 else 1, turn = true)
     }
 
     /** A fixed page's viewport resets on a turn or a jump: a cached one left panned is rendered again, one at rest is kept. */
@@ -1015,7 +1021,6 @@ class ReaderActivity : Activity(), ScreenCleans.CleansItself {
         record.page = here.page; record.pageCount = here.count; record.token = token; record.anchor = here.anchor
         record.progress = if (here.count > 1) here.page / (here.count - 1f) else 1f
         if (arrived) record.finished = true
-        record.opened = System.currentTimeMillis()
         db.saveProgress(record)
         // the line on the glass belongs to this page only when the page on the glass is from this layout
         if (seen == engineLayout && token >= 0) saveStatus(token)
@@ -1284,48 +1289,17 @@ class ReaderActivity : Activity(), ScreenCleans.CleansItself {
     /** The page's picture for a request, drawn and posted off the main thread (PagePictures); made with the backend. */
     private val pictures by lazy { PagePictures(backend as? com.bookedos.reader.epd.EpdBridgeBackend) }
 
-    /**
-     * Asks the daemon to paint the page area at [q]; true when a request was posted, or is about to be from the picture
-     * thread (a whole-page TEXT without a picture is not, see present). The request carries this screen's own picture
-     * of the page (EpdBridgeBackend.requestUpdate with a picture, 2026-10-16: the daemon paints it into the panel's
-     * buffer at once instead of waiting for a screencap), drawn from the view's values on the picture thread; only
-     * while the page view is all that shows, no options bar, sheet or selection bar over it, the picture being the page
-     * view alone. A caller whose change brings something up over the page passes [picture] false, and the daemon paints
-     * the screen as it finds it. [darkClean], on dark pages, is the dark clean a caller asks alongside the page (the
-     * options bar going, a sheet's box): with the picture it goes in the same pass as the page, one update in the clean
-     * table (the daemon joins a clean asked alongside a page); without, three frames on, as before (askWhenShown).
-     * 2026-10-01: the turn's own table no longer cleans (it is the quiet one); the clean is the daemon's quick grey
-     * clean, which it sends as ONE update with the page when the clean is asked for alongside. So a dark CLEAN, the
-     * automatic one every N page turns and Clean the screen, is the page update and the clean.
-     */
-    private fun requestPageUpdate(q: UpdateQuality, picture: Boolean = true, darkClean: Rect? = null): Boolean {
-        // a whole-screen clean with no sheet up pays whatever was owed: the count to the next periodic one starts again,
-        // and a sheet closed next owes nothing (the status line settings clean as they go, then the sheet is dismissed)
-        if ((q == UpdateQuality.CLEAN || q == UpdateQuality.FLASH) && sheet == null) { turnsSinceClean = 0; sheetDirty = false }
-        if (q == UpdateQuality.CLEAN || q == UpdateQuality.FLASH) cleanedAt = SystemClock.uptimeMillis()
+    /** Only a manual action or the chosen page interval may force a clean. */
+    private fun requestPageUpdate(q: UpdateQuality, userClean: Boolean = false): Boolean {
+        if (!userClean) return false
+        turnsSinceClean = 0
+        sheetDirty = false
+        cleanedAt = SystemClock.uptimeMillis()
         if (!backend.fastPathAvailable) return false
-        // a flash: a dark clean asked just before it (closeSheet's, for Flash the screen) stands aside (askWhenShown)
         if (q == UpdateQuality.FLASH) PanelClean.flashAsked()
-        // dark pages: a clean is the daemon's dark clean (EpdBridgeBackend.waveFor), asked once the page's frame is up so
-        // the daemon reads this page's black and not an older frame's; a flash too, so it flashes the page as it is then
-        // (the sheet gone) rather than a frame still in flight. A turn takes the light's path: the whole page is left to
-        // the daemon's settle, as before 2026-09-24 (the dark refresh on every turn was rolled back on 09-25)
-        // 2026-09-29: a dark whole-page CLEAN (the periodic clean turn, Clean the screen) takes the turn's own path too: one
-        // full update in the dark-mode table paints the page AND pushes its black, and needs no daemon clean after it
-        if (prefs.darkMode && q == UpdateQuality.FLASH) { askWhenShown(q); return true }
-        val qq = if (prefs.darkMode && q == UpdateQuality.CLEAN) UpdateQuality.TEXT else q
-        val rect = pageRect()
-        val pictured = picture && pictures.available && page.width > 0 && page.height > 0 && sheet == null
-            && chrome.visibility != View.VISIBLE && topBar.visibility != View.VISIBLE && selectionBar.visibility != View.VISIBLE
-        if (pictured) {
-            val clean = if (!prefs.darkMode) null else if (q == UpdateQuality.CLEAN) rect else darkClean
-            pictures.post(page.picture(), rect, qq, clean)
-            return true
-        }
-        val posted = backend.requestUpdate(rect, qq)
-        if (prefs.darkMode && q == UpdateQuality.CLEAN) askWhenShown(UpdateQuality.CLEAN)
-        else if (prefs.darkMode && darkClean != null) askWhenShown(UpdateQuality.CLEAN, box = if (darkClean == rect) null else darkClean)
-        return posted
+        if (!com.bookedos.reader.epd.InFront.resumed(this)) return false
+        if (prefs.darkMode) { askWhenShown(q); return true }
+        return backend.requestUpdate(pageRect(), q)
     }
 
     /** The page view's place on the screen. */
@@ -1411,7 +1385,6 @@ class ReaderActivity : Activity(), ScreenCleans.CleansItself {
         })
         action(if (Book.isFixed(record.format)) "View" else "Text", Design.Icon.TEXT) { if (book?.isReflowable == true) openTypography() else openPdfView() }
         action("Contents", Design.Icon.LIST) { openToc() }
-        action("Search", Design.Icon.SEARCH) { openSearch() }
         action("Notes", Design.Icon.MARKER) { openNotes() }
         action("More", Design.Icon.MORE) { openMore() }
         addView(row)
@@ -1427,7 +1400,7 @@ class ReaderActivity : Activity(), ScreenCleans.CleansItself {
      */
     private fun showChrome() {
         if (statusStale) updateStatus(); pageLabel.text = if (pageCount > 0) pageText(pageIndex).replace(" of ", " / ") else ""; bookmarkButton.setSelectedState(page.bookmarked); chrome.visibility = View.VISIBLE; topBar.visibility = View.VISIBLE
-        if (prefs.darkMode) requestPageUpdate(UpdateQuality.TEXT, picture = false, darkClean = barsRect())
+        if (prefs.darkMode) requestPageUpdate(UpdateQuality.TEXT)
     }
     /**
      * The two strips the menu is made of, on screen, for the dark clean: the bars' own boxes and nothing else, the same
@@ -1645,7 +1618,7 @@ class ReaderActivity : Activity(), ScreenCleans.CleansItself {
     private fun hideChrome(picture: Boolean = true) {
         val was = chrome.visibility == View.VISIBLE
         topBar.visibility = View.GONE; chrome.visibility = View.GONE
-        requestPageUpdate(UpdateQuality.TEXT, picture = picture, darkClean = if (was) barsRect() else null)
+        requestPageUpdate(UpdateQuality.TEXT)
     }
 
     private fun openSheet(v: View) {
@@ -1653,18 +1626,10 @@ class ReaderActivity : Activity(), ScreenCleans.CleansItself {
         // a tap on the page around the panel closes the sheet, as its X or Back would: the Text panel has no X and hides
         // the menu's bar, so Back was the only way out of it (the panel keeps its own taps, Design.Sheet)
         if (v is Design.Sheet) v.setOnClickListener { if (sheet === v) dismissSheet() }
-        // dark pages: the sheet's box gets the dark clean once its frame is up (2026-09-26: residue "going to the
-        // section where jump to and such is located"). Left out for comings on 2026-10-01 at his ask ("only doing clean
-        // on close") and put back the same day: "seems like they all need cleans". The daemon sends it with the page
-        // update as one update, its quick grey clean.
-        if (prefs.darkMode) v.postOnAnimation { v.postOnAnimation { v.postOnAnimation {
-            if (sheet !== v || isFinishing || isDestroyed || !backend.fastPathAvailable) return@postOnAnimation
-            val loc = IntArray(2); v.getLocationOnScreen(loc)
-            backend.requestUpdate(Rect(loc[0], loc[1], loc[0] + v.width, loc[1] + v.height), UpdateQuality.CLEAN)
-        } } }
+
     }
     /** Takes the sheet off (no longer [sheet] while it goes, so what its going sets off sees the page without it). */
-    private fun closeSheet(darkClean: Rect? = null) { val s = sheet; sheet = null; sheetLeaving = null; s?.let { root.removeView(it) }; requestPageUpdate(UpdateQuality.TEXT, darkClean = darkClean) }
+    private fun closeSheet(darkClean: Rect? = null) { val s = sheet; sheet = null; sheetLeaving = null; s?.let { root.removeView(it) }; requestPageUpdate(UpdateQuality.TEXT) }
 
     /**
      * The sheet a row of which set a jump going (a Contents row, a note, More's jumps). It stays up until the page it asked
@@ -2051,8 +2016,8 @@ class ReaderActivity : Activity(), ScreenCleans.CleansItself {
         // asked for by name: a flash whatever the palette, the one clean that reaches residue on pixels that do not change
         // the palette's clean: the flash in the light, the dark clean on dark pages (nothing bright); on dark pages the
         // white flash stays available by name, the one clean that also re-drives the text (2026-09-26)
-        c.addView(row("Clean the screen", "", 0, { closeSheet(); requestPageUpdate(UpdateQuality.CLEAN) }))
-        if (prefs.darkMode) { c.addView(Design.rowRule(this)); c.addView(row("Flash the screen", "", 0, { closeSheet(); requestPageUpdate(UpdateQuality.FLASH) })) }
+        c.addView(row("Clean the screen", "", 0, { closeSheet(); requestPageUpdate(UpdateQuality.CLEAN, userClean = true) }))
+        if (prefs.darkMode) { c.addView(Design.rowRule(this)); c.addView(row("Flash the screen", "", 0, { closeSheet(); requestPageUpdate(UpdateQuality.FLASH, userClean = true) })) }
         c.addView(Design.rowRule(this))
         c.addView(row("Status Line Options", "", 0, { closeSheet(); openStatusSheet() }))
         c.addView(Design.rowRule(this))
@@ -2298,7 +2263,10 @@ class ReaderActivity : Activity(), ScreenCleans.CleansItself {
          * text was never counted (a PDF, or one not read long enough) shows the screen, from 1, as this screen does then.
          */
         internal fun savedPage(b: Db.Book, h: Db.Highlight): Int =
-            Pages.shown(Pages.rescale(h.page, h.pages, b.pageCount), b.pageCount, if (b.textChars > 0) Pages.total(b.textChars) else 0)
+            savedPage(b, h.page, h.pages)
+
+        internal fun savedPage(b: Db.Book, page: Int, pages: Int): Int =
+            Pages.shown(Pages.rescale(page, pages, b.pageCount), b.pageCount, if (b.textChars > 0) Pages.total(b.textChars) else 0)
 
         /** The notes as Markdown: each passage quoted, its note, and its page as the reader shows pages ([pageOf]). */
         internal fun notesMarkdown(title: String, author: String, highlights: List<Db.Highlight>, pageOf: (Db.Highlight) -> Int): String {

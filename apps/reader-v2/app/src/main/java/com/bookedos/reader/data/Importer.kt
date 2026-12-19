@@ -155,6 +155,8 @@ class Importer(private val context: Context, private val db: Db) {
 
     private fun finish(uri: String, tmpIn: File, name: String, size: Long): Result {
         val ext = name.substringAfterLast('.', tmpIn.extension).lowercase()
+        // Text becomes HTML. Keep a digest of the original so a replacement cannot be deleted.
+        val original = if (tmpIn.extension == "txt") tmpIn.inputStream().use(::digest) else null
         val tmp = if (tmpIn.extension == "txt") textToHtml(tmpIn) else tmpIn
         // open it once now: a file the engine cannot open does not go on the shelf
         val book = try { Book.open(tmp) } catch (e: Exception) { tmp.delete(); return Result.Failed(name, "the engine could not open it: ${e.message ?: e.javaClass.simpleName}") }
@@ -172,6 +174,10 @@ class Importer(private val context: Context, private val db: Db) {
         val dest = File(booksDir, "$id.${tmp.extension}")
         if (!tmp.renameTo(dest)) { tmp.copyTo(dest, overwrite = true); tmp.delete() }
         db.writableDatabase.execSQL("UPDATE books SET path=?, page_count=? WHERE id=?", arrayOf(dest.absolutePath, pageCount, id))
+        if (original != null) originals.edit().putString(id.toString(), original).apply()
+        // Metadata can be retried independently. Never fail an already committed import.
+        try { LibraryMetadata(db).index(id, dest) }
+        catch (e: Exception) { android.util.Log.w("Reader", "Metadata deferred for $id") }
         renderCover(id, dest)
         return Result.Added(id, title)
     }
@@ -328,7 +334,36 @@ class Importer(private val context: Context, private val db: Db) {
      */
     fun print(uri: Uri): String? = try { context.contentResolver.openInputStream(uri)?.use { printOf(it) } } catch (_: Exception) { null }
 
+    private val originals get() = context.getSharedPreferences("originals", Context.MODE_PRIVATE)
+
+    private fun digest(input: java.io.InputStream): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            md.update(buffer, 0, n)
+        }
+        return android.util.Base64.encodeToString(md.digest(), android.util.Base64.NO_WRAP)
+    }
+
+    /** Run off the UI thread. A path, display name or length alone cannot identify the original. */
+    internal fun matchesOriginal(book: Db.Book): Boolean = runCatching {
+        val uri = Uri.parse(book.uri)
+        val copy = File(book.path)
+        if (!copy.isFile) return false
+        val expected = if (book.format == "txt") originals.getString(book.id.toString(), null) ?: return false
+            else copy.inputStream().use(::digest)
+        val input = when (uri.scheme) {
+            "file" -> File(requireNotNull(uri.path)).inputStream()
+            "content" -> Grants.openOriginal(context.contentResolver, uri)
+            else -> null
+        }
+        input?.use(::digest) == expected
+    }.getOrDefault(false)
+
     fun delete(book: Db.Book) {
+        if (book.format == "txt") originals.edit().remove(book.id.toString()).apply()
         File(book.path).delete(); coverFile(book.id).delete(); db.deleteBook(book.id)
     }
 

@@ -120,7 +120,7 @@ class AddBooksActivity : Activity() {
         val folders = prefs.checkedFolders
         if (folders.isNotEmpty()) {
             addView(rule(Design.INK))
-            addView(Design.text(context, "CHECKED EACH TIME THE APP OPENS", 11.5f, 500, Design.SECONDARY).apply {
+            addView(Design.text(context, "Checked each time the app opens", 15f, 400, Design.SECONDARY).apply {
                 letterSpacing = 0.08f
                 setPadding(Design.dp(context, 18f), Design.dp(context, 14f), Design.dp(context, 18f), Design.dp(context, 2f))
             })
@@ -169,7 +169,7 @@ class AddBooksActivity : Activity() {
         })
         addView(LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            addView(Design.text(context, name, 18f, 500))
+            addView(Design.text(context, name, 18f, 400))
             addView(Design.text(context, line, 13.5f, 400, Design.SECONDARY).apply { setPadding(0, Design.dp(context, 5f), 0, 0); setLineSpacing(0f, 1.3f) })
         })
         if (onTap != null) addView(ImageView(context).apply {
@@ -186,7 +186,7 @@ class AddBooksActivity : Activity() {
             setImageDrawable(Design.IconDrawable(icon, Design.dp(context, 24f), Design.INK, Design.lightWeight(24f)))
             layoutParams = LinearLayout.LayoutParams(Design.dp(context, 24f), Design.dp(context, 24f)).apply { rightMargin = Design.dp(context, 10f) }
         })
-        addView(Design.text(context, name, 17f, 500))
+        addView(Design.text(context, name, 17f, 400))
     }
 
     /** A folder looked through as the app opens: its name, and Stop, which lets it be (its books stay on the shelf). */

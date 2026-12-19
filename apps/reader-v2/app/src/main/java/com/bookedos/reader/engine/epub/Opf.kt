@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.bookedos.reader.engine.epub
 
+import com.bookedos.reader.data.Metadata
+import com.bookedos.reader.data.Subject
 import com.bookedos.reader.engine.html.Element
 import com.bookedos.reader.engine.html.Html
 
@@ -18,6 +20,7 @@ internal class Opf(
     val coverPath: String?,
     val navPath: String?,
     val ncxPath: String?,
+    val metadata: Metadata = Metadata(),
 ) {
     val dir: String get() = ZipPaths.dir(path)
 
@@ -58,7 +61,28 @@ internal class Opf(
             val ncx = spineElement?.attr("toc")?.trim()?.let { items[it] }
                 ?: items.values.firstOrNull { it.mediaType == "application/x-dtbncx+xml" }
 
-            return Opf(path, items, spine, title, author, cover?.path, nav?.path, ncx?.path)
+            val meta = metadata?.all("meta")?.toList().orEmpty()
+            fun calibre(key: String) = meta.firstOrNull { it.attr("name") == "calibre:$key" }?.attr("content")
+            fun refinement(e: Element, key: String): String? {
+                val id = e.attr("id") ?: return null
+                return meta.firstOrNull { it.attr("refines") == "#$id" && it.attr("property") == key }?.text()
+            }
+            val series = meta.firstOrNull { it.attr("property") == "belongs-to-collection" &&
+                refinement(it, "collection-type") in listOf(null, "series") }
+            fun values(tag: String) = metadata?.all(tag)?.map { it.text().trim() }?.filter { it.isNotEmpty() }?.toList().orEmpty()
+            val extra = Metadata(
+                subjects = metadata?.all("subject")?.map {
+                    Subject(it.text().trim(), refinement(it,"authority") ?: it.attr("opf:authority").orEmpty(),
+                        refinement(it,"term") ?: it.attr("opf:term").orEmpty())
+                }?.toList().orEmpty(),
+                authors = values("creator"), identifiers = values("identifier"),
+                series = series?.text() ?: calibre("series").orEmpty(),
+                number = (series?.let { refinement(it, "group-position") } ?: calibre("series_index"))?.toDoubleOrNull(),
+                language = values("language").firstOrNull().orEmpty(), date = values("date").firstOrNull().orEmpty(),
+                publisher = values("publisher").firstOrNull().orEmpty(),
+                synopsis = metadata?.all("description")?.firstNotNullOfOrNull { com.bookedos.reader.data.SynopsisMarkup.embedded(it).takeIf(String::isNotBlank) }.orEmpty()
+            )
+            return Opf(path, items, spine, title, author, cover?.path, nav?.path, ncx?.path, extra)
         }
 
         /** The package path named by META-INF/container.xml (OCF section 3.5.1), or null when it names none. */

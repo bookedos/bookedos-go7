@@ -30,6 +30,10 @@ sealed class ShelfItem {
     abstract val opened: Long
     /** When it came to this reader (0: not known, a Libby loan read in Libby's reader). */
     abstract val added: Long
+    /** One timeline of imports and successful opens. Local IDs break ties in batch imports. */
+    val recent: Long get() = maxOf(added, opened)
+    val localId: Long get() = (this as? Book)?.book?.id ?: 0L
+    fun newerThan(time: Long, id: Long) = recent > time || (recent == time && localId > id)
     /** Stable across redraws, for telling whether a search changed what shows. */
     abstract val key: String
     /** Being read: opened here, and not marked finished. */
@@ -43,6 +47,7 @@ sealed class ShelfItem {
         override val added get() = book.added
         override val key get() = "b${book.id}"
         override val current get() = book.opened > 0 && !book.finished
+        val loanEnded get() = ends in 1L..System.currentTimeMillis()
     }
 
     /**
@@ -91,12 +96,13 @@ object ShelfList {
         books.map { ShelfItem.Book(it, sourceOf(it, libbyEnds.keys), libbyEnds[it.id] ?: 0L) } +
             loans.filter { "${it.cardId}/${it.info.id}" !in downloaded }.map { ShelfItem.LibbyLoan(it, opened(it.info.id), read(it.info.id), offline(it.info.id)) }
 
-    /** [items] in the shelf's order ([sort]: "recent", "title", "author", "added"), as Prefs.librarySort names it. */
+    /** [items] in the shelf's order ([sort]: "recent", "opened", "title", "author", "added"), as Prefs.librarySort names it. */
     fun sorted(items: List<ShelfItem>, sort: String): List<ShelfItem> = when (sort) {
         "title" -> items.sortedBy { it.title.lowercase() }
         "author" -> items.sortedWith(compareBy<ShelfItem> { it.author.lowercase() }.thenBy { it.title.lowercase() })
         "added" -> items.sortedByDescending { it.added }
-        else -> items.sortedWith(compareByDescending<ShelfItem> { it.opened }.thenByDescending { it.added })
+        "opened" -> items.sortedWith(compareByDescending<ShelfItem> { it.opened }.thenByDescending { it.added })
+        else -> items.sortedWith(compareByDescending<ShelfItem> { it.recent }.thenByDescending { it.localId }.thenBy { it.key })
     }
 
     /** What a search of the shelf leaves: the title or the author has [q] in it. */

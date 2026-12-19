@@ -84,6 +84,21 @@ class TextPanel(
     /** Rebuilds the current tab in place, so the sheet stays put while the page behind it changes. */
     fun rebuild() {
         body.removeAllViews()
+        if (tab != 2) {
+            val t = typo()
+            body.addView(TextView(ctx).apply {
+                text = "Beyond the harbour, the last light faded. A fishing boat slipped quietly past the pier."
+                typeface = previewFace(t.font, t.bold)
+                textSize = t.fontSize * 1.33f
+                setTextColor(Design.INK)
+                setLineSpacing(0f, t.lineHeight)
+                val inset = Design.dp(ctx, 16f + t.marginH)
+                setPadding(inset, Design.dp(ctx, 10f), inset, Design.dp(ctx, 8f))
+                maxLines = 3
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            body.addView(Design.hairline(ctx))
+        }
         when (tab) { 0 -> fontTab(); 1 -> layoutTab(); else -> themesTab() }
     }
 

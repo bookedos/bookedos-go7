@@ -121,7 +121,7 @@ object PanelClean {
     fun standsAside(a: Activity, since: Long): Boolean =
         flashAskedAt >= since || cleanComing(a) || held.containsKey(a) || anyDialogUp(a) || popupUp(a) || imeUp(a)
 
-    /** Where the requests go. The daemon's ring on the device; a recorder in the tests. */
+    /** Observe the UI's repaint requests before applying the V2 display policy. */
     @JvmStatic var sink: ((Activity, Rect, UpdateQuality) -> Unit)? = null
 
     // ------------------------------------------------------------------ dialogs
@@ -299,24 +299,6 @@ object PanelClean {
             post(a, box, residue()); post(a, box, UpdateQuality.TEXT)
         }, DARK_FINISH_MS)
     }
-    /**
-     * A deep clean of one box of pictures on [a]'s screen (a row of covers on the shelf), on dark pages, after the page's
-     * own clean has ended on the dark table: that table renders a picture's greys a little off, and a faint residue stayed
-     * on the covers (2026-11-14: "a very deep clean on only the images"). The box holds pictures and the black
-     * between them, no text, so the light table it ends on leaves no white text ghost. Only if [a] is in front with nothing
-     * over it.
-     */
-    fun picturesClean(a: Activity, box: Rect) {
-        if (sink != null || !com.bookedos.reader.epd.EpdBridgeBackend.darkPages) return
-        if (cleanComing(a) || held.containsKey(a) || !inFront(a) || anyDialogUp(a) || popupUp(a) || imeUp(a)) return
-        // the flash, marked steady: the covers are on the glass already, so the daemon sends it when the panel is free
-        // instead of holding it 1.5 s for a frame that is not coming, and sends the deep pass alone, without its GC16
-        // (epdbridge.c, flag bit 6: "tighten the timing", then "way too many flashes")
-        val b = backendFor(a) ?: return
-        if (b.fastPathAvailable) b.requestWave(box, com.bookedos.reader.epd.EpdBridgeBackend.WAVE_GC16,
-            com.bookedos.reader.epd.EpdBridgeBackend.FLAG_FLASH or com.bookedos.reader.epd.EpdBridgeBackend.FLAG_STEADY)
-    }
-
     /** The full pass (the deep pass and its GC16, about 1.1 s) is on the glass by then. */
     const val DARK_FINISH_MS = 1300L
 
@@ -597,8 +579,14 @@ object PanelClean {
 
     // ------------------------------------------------------------------ the request
 
+    // A second GC16 request, even a partial one, can flash a whole shelf after the
+    // system has already painted it. Only a live countdown needs a separate waveform.
+    // Explicit manual and periodic cleans go directly through the reading activities.
+    internal fun needsDirectUpdate(q: UpdateQuality) = q == UpdateQuality.TICK
+
     private fun post(a: Activity, r: Rect, q: UpdateQuality = UpdateQuality.CLEAN) {
-        sink?.let { it(a, r, q); return }
+        sink?.invoke(a, r, q)
+        if (!needsDirectUpdate(q)) return
         val b = backendFor(a)
         if (b != null && b.fastPathAvailable) b.requestUpdate(r, q)
     }

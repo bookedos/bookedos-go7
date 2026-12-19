@@ -29,6 +29,34 @@ class Prefs(context: Context) {
     private val app: Context = context.applicationContext
     private val p: SharedPreferences = app.getSharedPreferences("reader", Context.MODE_PRIVATE)
 
+    // A handoff records recency only. An internal open supersedes this timestamp.
+    fun externalOpen(id: Long, timestamp: Long) = p.edit().putLong("externalOpen:$id", timestamp).apply()
+    fun openedExternally(book: Db.Book) = book.opened > 0 && p.getLong("externalOpen:${book.id}", 0) == book.opened
+
+    var onlineBookDetails: Boolean
+        get() = p.getBoolean("onlineBookDetails", false)
+        set(value) = p.edit().putBoolean("onlineBookDetails", value).apply()
+
+    var liftDarkCovers: Boolean
+        get() = p.getBoolean("liftDarkCovers", true)
+        set(value) = p.edit().putBoolean("liftDarkCovers", value).apply()
+
+    var readerChoice: String
+        get() = p.getString("readerChoice", null) ?: "BookedReader"
+        set(value) = p.edit().putString("readerChoice", value).apply()
+
+    internal fun folderCategory(folder: String): String? =
+        p.getString("libraryFolder:$folder", null)?.takeIf { it in Categories.names }
+
+    internal fun setFolderCategory(folder: String, category: String?) {
+        require(category == null || category in Categories.names)
+        p.edit().putString("libraryFolder:$folder", category).apply()
+    }
+
+    internal var libraryState: String
+        get() = p.getString("libraryStateV2", null) ?: "{}"
+        set(value) = p.edit().putString("libraryStateV2", value).apply()
+
     var typography: Typography
         get() = Typography.fromJson(p.getString("typography", "") ?: "") ?: Typography()
         set(v) = p.edit().putString("typography", v.toJson()).apply()
@@ -140,7 +168,7 @@ class Prefs(context: Context) {
         get() = p.getString("shelfSource", "") ?: ""
         set(v) = p.edit().putString("shelfSource", v).apply()
 
-    /** Library sort key: "recent", "title", "author", "added". */
+    /** Library sort key: "recent", "opened", "title", "author", "added". */
     var librarySort: String
         get() = p.getString("librarySort", "recent") ?: "recent"
         set(v) = p.edit().putString("librarySort", v).apply()

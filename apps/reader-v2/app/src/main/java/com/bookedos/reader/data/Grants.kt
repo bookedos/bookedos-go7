@@ -36,6 +36,19 @@ object Grants {
         }
     }
 
+    /** A folder import stores a canonical document URI, but its permission names the tree. */
+    internal fun openOriginal(cr: ContentResolver, doc: Uri): java.io.InputStream? {
+        fun open(uri: Uri) = try { cr.openInputStream(uri) } catch (_: Exception) { null }
+        open(doc)?.let { return it }
+        val id = try { DocumentsContract.getDocumentId(doc) } catch (_: Exception) { return null }
+        for (p in cr.persistedUriPermissions) {
+            val tree = p.uri
+            if (tree.authority != doc.authority || !p.isReadPermission || !DocumentsContract.isTreeUri(tree)) continue
+            open(DocumentsContract.buildDocumentUriUsingTree(tree, id))?.let { return it }
+        }
+        return null
+    }
+
     /**
      * Deletes the document [doc], the file of a book read in at [size] bytes: by its path when Android's own providers
      * say where the file is, this app has All files access ([canManage]) and the file there is the book's ([isTheBook]);

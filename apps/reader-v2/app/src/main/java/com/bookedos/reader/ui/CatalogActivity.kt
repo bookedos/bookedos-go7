@@ -461,7 +461,12 @@ class CatalogActivity : Activity() {
                     if (now - shownAt >= PROGRESS_MS) { shownAt = now; runOnUiThread { if (!gone() && downloading.contains(link.href)) { status.text = "Downloading ${e.title}… ${done / 1024} KB" + (if (total > 0) " of ${total / 1024} KB" else ""); changedPart() } } }
                 }
                 // moved into the library, not copied: the bytes are written once
-                importer.importFile(tmp, displayName = name, sourceUri = link.href, move = true)
+                importer.importFile(tmp, displayName = name, sourceUri = link.href, move = true).also { r ->
+                    if (r is Importer.Result.Added) try {
+                        com.bookedos.reader.data.LibraryMetadata(db).put(r.id, "OPDS",
+                            com.bookedos.reader.data.Metadata(subjects=e.subjects, synopsis=e.description))
+                    } catch (_: Exception) { android.util.Log.w("Reader", "Catalog metadata unavailable") }
+                }
             } catch (ex: Exception) { Importer.Result.Failed(name, ex.message ?: ex.javaClass.simpleName) } finally { tmp.delete() }
             runOnUiThread {
                 downloading.remove(link.href)
@@ -477,7 +482,7 @@ class CatalogActivity : Activity() {
                 }
                 if (!loading && !moreLoading && downloading.isEmpty()) { status.visibility = View.GONE; changedPart() }
                 when (result) {
-                    is Importer.Result.Added -> Design.dialog(this).setTitle("Added to your library").setMessage(result.title).setPositiveButton("Open") { _, _ -> ReaderActivity.open(this, result.id) }.setNegativeButton("Keep browsing", null).show()
+                    is Importer.Result.Added -> Design.dialog(this).setTitle("Added to your library").setMessage(result.title).setPositiveButton("Open") { _, _ -> BookOpener.open(this, result.id) }.setNegativeButton("Keep browsing", null).show()
                     is Importer.Result.Exists -> already(result.id)
                     is Importer.Result.Skipped -> toast("${result.name}: ${result.why}")
                     is Importer.Result.Failed -> toast("${result.name}: ${result.why}")
@@ -487,7 +492,7 @@ class CatalogActivity : Activity() {
     }
 
     private fun already(id: Long) {
-        Design.dialog(this).setTitle("Already in your library").setPositiveButton("Open") { _, _ -> ReaderActivity.open(this, id) }.setNegativeButton("Close", null).show()
+        Design.dialog(this).setTitle("Already in your library").setPositiveButton("Open") { _, _ -> BookOpener.open(this, id) }.setNegativeButton("Close", null).show()
     }
 
     private fun promptSearch(searchLink: String) {

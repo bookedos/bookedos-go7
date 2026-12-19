@@ -147,7 +147,16 @@ object Design {
             // The empty platform style, not 0: 0 means "the theme's", and the window takes the theme's dialog
             // animation when it is built at show(), after this runs. The note card sets 0 only after its window exists.
             d.window?.let { w -> w.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND); w.setWindowAnimations(android.R.style.Animation) }
-            d.setOnShowListener { PanelClean.dialogShown(d) }
+            d.setOnShowListener {
+                if (host is LibraryActivity || host is AddBooksActivity || host is SettingsActivity) {
+                    for (id in -3..-1) d.getButton(id)?.apply {
+                        isAllCaps = false
+                        typeface = android.graphics.Typeface.DEFAULT
+                        minHeight = dp(host, 48f)
+                    }
+                }
+                PanelClean.dialogShown(d)
+            }
             d.setOnDismissListener { theirs?.onDismiss(it); PanelClean.dialogGone(d, host) }
         }
     }
@@ -556,7 +565,8 @@ object Design {
     /** A screen header: back arrow, title, optional actions. Same bar on every screen that is not the library. */
     fun header(ctx: Context, title: String, onBack: () -> Unit): LinearLayout = bar(ctx, HEADER_DP, PAPER, 4f, 8f).apply {
         addView(IconButton(ctx, Icon.BACK, 22f, TAP_DP, TAP_DP).apply { setOnClickListener { onBack() } })
-        addView(text(ctx, title, 18f, 500).apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f); setPadding(dp(ctx, 4f), 0, 0, 0); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+        val regular = (ctx is SettingsActivity || ctx is AddBooksActivity)
+        addView(text(ctx, title, if (regular) 21f else 18f, if (regular) 400 else 500).apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f); setPadding(dp(ctx, 4f), 0, 0, 0); maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
     }
 
     /** The one text field style: outlined, 48 dp, an optional leading icon. */

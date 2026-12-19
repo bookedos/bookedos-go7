@@ -41,7 +41,7 @@ object CoverCache {
      * book-shaped frame, two wide by three tall), or null when there is no file or it will not decode. One entry per file:
      * a bigger one already here serves a smaller frame, and a frame bigger than the one kept reads the file again.
      */
-    fun get(file: File, widthPx: Int): Bitmap? {
+    @Synchronized fun get(file: File, widthPx: Int): Bitmap? {
         val length = file.length()
         if (length <= 0L) return null       // no file (length is 0 for a missing one)
         val key = file.path
@@ -61,7 +61,7 @@ object CoverCache {
     }
 
     /** Drop everything kept (the tests; memory is otherwise left to the LRU). */
-    fun clear() { cache.evictAll(); decodes = 0 }
+    @Synchronized fun clear() { cache.evictAll(); decodes = 0 }
 
     /**
      * The largest power of two that leaves a [w] x [h] picture at least [widthPx] wide and 1.5 x [widthPx] tall: the

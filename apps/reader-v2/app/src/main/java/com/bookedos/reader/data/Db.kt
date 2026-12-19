@@ -27,7 +27,7 @@ import java.util.concurrent.atomic.AtomicLong
 private const val PLUGIN_BOOKS = "CREATE TABLE IF NOT EXISTS plugin_books (book INTEGER PRIMARY KEY, plugin TEXT NOT NULL, ref TEXT NOT NULL, ends INTEGER NOT NULL DEFAULT 0)"
 private const val CATALOGS = "CREATE TABLE IF NOT EXISTS catalogs (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, url TEXT NOT NULL, user TEXT NOT NULL DEFAULT '', pass TEXT NOT NULL DEFAULT '')"
 
-class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "reader.db", null, 6) {
+class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "reader.db", null, 7) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE books (
@@ -72,6 +72,7 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "reade
         db.execSQL("CREATE TABLE collection_books (collection INTEGER NOT NULL, book INTEGER NOT NULL, PRIMARY KEY (collection, book))")
         db.execSQL(CATALOGS)
         db.execSQL(PLUGIN_BOOKS)
+        LibraryMetadata.create(db)
         db.execSQL("CREATE INDEX bm_book ON bookmarks(book)")
         db.execSQL("CREATE INDEX hl_book ON highlights(book, page)")
     }
@@ -86,6 +87,7 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "reade
             db.execSQL("ALTER TABLE highlights ADD COLUMN pages INTEGER NOT NULL DEFAULT 0")
         }
         if (oldVersion < 6) db.execSQL(PLUGIN_BOOKS)
+        if (oldVersion < 7 && newVersion >= 7) LibraryMetadata.create(db)
     }
 
     // ------------------------------------------------------------------ catalogs (OPDS)
@@ -118,6 +120,23 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "reade
     private val bookCols = arrayOf("id", "uri", "path", "title", "author", "format", "size", "added", "opened",
         "page", "page_count", "token", "progress", "finished", "typography", "pdf_view", "anchor", "text_chars")
 
+    /** Retain column positions while omitting reader-only state from the shelf. */
+    internal fun libraryBooks(ends: MutableMap<Long, Long>, refs: MutableMap<Long, String>) =
+        readableDatabase.rawQuery("""SELECT b.id,b.uri,b.path,b.title,b.author,b.format,b.size,b.added,b.opened,
+            b.page,b.page_count,b.token,b.progress,b.finished,'','','',b.text_chars,p.ends,p.ref
+            FROM books b LEFT JOIN plugin_books p ON b.id=p.book AND p.plugin='libby'""", null).use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    val book = c.book()
+                    add(book)
+                    if (!c.isNull(18)) {
+                        ends[book.id] = c.getLong(18)
+                        refs[book.id] = c.getString(19)
+                    }
+                }
+            }
+        }
+
     fun books(order: String = "opened DESC, added DESC", where: String? = null, args: Array<String>? = null): List<Book> =
         readableDatabase.query("books", bookCols, where, args, null, null, order).use { c ->
             ArrayList<Book>(c.count).also { while (c.moveToNext()) it.add(c.book()) }
@@ -139,6 +158,13 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "reade
 
     fun saveTextChars(id: Long, n: Int) {
         writableDatabase.update("books", ContentValues().apply { put("text_chars", n) }, "id=?", arrayOf(id.toString()))
+    }
+
+    /** Record an open without changing the saved location, completion flag or annotations. */
+    fun recordOpen(id: Long): Long {
+        val now = System.currentTimeMillis()
+        writableDatabase.update("books", ContentValues().apply { put("opened", now) }, "id=?", arrayOf(id.toString()))
+        return now
     }
 
     fun saveProgress(b: Book) {
@@ -197,7 +223,11 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "reade
         return books("opened DESC, added DESC", "id IN (${ends.keys.joinToString(",")})", null).map { it to (ends[it.id] ?: 0L) }
     }
 
-    /** The reference [book] has with the plugin that brought it in, if one did. */
+    /** Loan end in epoch milliseconds, zero if undated, null for a local book. */
+    fun pluginEnd(book: Long): Long? =
+        readableDatabase.query("plugin_books", arrayOf("ends"), "book=?", arrayOf(book.toString()), null, null, null)
+            .use { if (it.moveToFirst()) it.getLong(0) else null }
+
     fun pluginRef(book: Long): String? =
         readableDatabase.query("plugin_books", arrayOf("ref"), "book=?", arrayOf(book.toString()), null, null, null)
             .use { if (it.moveToFirst()) it.getString(0) else null }

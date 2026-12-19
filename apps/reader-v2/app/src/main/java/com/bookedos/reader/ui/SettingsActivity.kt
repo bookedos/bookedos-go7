@@ -87,7 +87,12 @@ class SettingsActivity : Activity() {
         val head = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             isClickable = true; contentDescription = "$title, ${if (open) "open" else "closed"}"
-            addView(Design.sectionLabel(context, title).apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) })
+            addView(Design.sectionLabel(context, title).apply {
+                text = title
+                letterSpacing = 0f
+                textSize = 18f
+                typeface = Design.readingFace(context, "AtkinsonHyperlegible", false)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) })
             addView(ImageView(context).apply {
                 setImageDrawable(Design.IconDrawable(Design.Icon.CHEVRON_DOWN, Design.dp(context, 20f), Design.INK))
                 rotation = if (open) 180f else 0f
@@ -181,10 +186,36 @@ class SettingsActivity : Activity() {
         })
         box!!.addView(Design.rowRule(this))
 
-        // the shelf: the grid's status chips, which can be switched off (2026-09-24)
-        section("Shelf")
-        box!!.addView(Design.switchRow(this, "Status on covers in the grid", prefs.coverStatus, true, "24% completed, unread and the like, on each cover") { prefs.coverStatus = !prefs.coverStatus; build() })
+        section("Library")
+        box!!.addView(Design.switchRow(this, "Online book details", prefs.onlineBookDetails, true,
+            "Opening About looks up reviews and missing descriptions in Apple Books and Open Library. Uses ISBN, then title and author if needed.") {
+            prefs.onlineBookDetails = !prefs.onlineBookDetails
+            build()
+        })
         box!!.addView(Design.rowRule(this))
+        box!!.addView(Design.switchRow(this, "Lift dark covers", prefs.liftDarkCovers, true,
+            "Bring out shadow detail on e-ink. Original files stay unchanged.") {
+            prefs.liftDarkCovers = !prefs.liftDarkCovers
+            build()
+        })
+        box!!.addView(Design.rowRule(this))
+        box!!.addView(Design.choiceRow(this, "Open books with", "", prefs.readerChoice, false) {
+            val choices = arrayOf("BookedReader", "KOReader", "Ask each time")
+            Design.dialog(this).setTitle("Open books with").setSingleChoiceItems(choices,
+                choices.indexOf(prefs.readerChoice)) { dialog, i ->
+                prefs.readerChoice = choices[i]
+                dialog.dismiss()
+                build()
+            }.setNegativeButton("Cancel", null).show()
+        })
+        box!!.addView(Design.rowRule(this))
+        box!!.addView(Design.switchRow(this, "Status on covers", prefs.coverStatus, true, "Show reading status in Covers. New lasts up to seven days in Covers.") { prefs.coverStatus = !prefs.coverStatus; build() })
+        box!!.addView(Design.rowRule(this))
+
+        box!!.addView(LinearLayout(this).apply {
+            addView(Design.text(context, "KOReader opens compatible files. Each reader saves its own place. Percentages here come from BookedReader or Libby.", 15f, 400))
+            setPadding(Design.dp(context, 20f), Design.dp(context, 10f), Design.dp(context, 20f), Design.dp(context, 12f))
+        })
 
         // named as Add books names it (2026-09-24: Local, Libby, Web Catalog)
         section("Web Catalog")
@@ -283,6 +314,7 @@ class SettingsActivity : Activity() {
     private fun exportSettings() {
         val o = JSONObject().put("typography", JSONObject(prefs.typography.toJson())).put("cleanEvery", prefs.cleanEvery)
             .put("volumeKeys", prefs.volumeKeysTurnPages).put("tapTurns", prefs.tapTurnsPages).put("progressLine", prefs.showProgressLine).put("statusLayout", JSONObject(prefs.statusLayout.toJson())).put("libraryView", prefs.libraryView).put("librarySort", prefs.librarySort)
+            .put("readerChoice", prefs.readerChoice)
         val f = File(File(cacheDir, "export").also { it.mkdirs() }, "reader-settings.json"); f.writeText(o.toString(2))
         share(f, "application/json", "Export settings")
     }

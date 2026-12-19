@@ -678,7 +678,7 @@ open class LibbyReadActivity : Activity(), com.bookedos.reader.ui.ScreenCleans.C
         // the periodic clean is the flash in either palette, asked once the settle has painted the turn: on dark pages the
         // white flash as well (2026-10-09: the grey clean did not clear the leftovers of the plain turns before it,
         // "the flashes arent actually cleaning"); every other clean keeps the palette's own
-        if (clean) cleanNow("every $every turns", flash = prefs.darkMode) else if (!prefs.darkMode) requestPageUpdate(UpdateQuality.TEXT)
+        if (clean) cleanNow("every $every turns", flash = prefs.darkMode, userClean = true) else if (!prefs.darkMode) requestPageUpdate(UpdateQuality.TEXT)
     }
 
     /**
@@ -709,7 +709,8 @@ open class LibbyReadActivity : Activity(), com.bookedos.reader.ui.ScreenCleans.C
      * by itself and the daemon's settle paints it (a turn, a jump, a layout settled): on dark pages nothing is asked, the
      * settle is the turn (as before 2026-09-24); in the light the clean flashes as before.
      */
-    private fun cleanNow(why: String, overSheet: Boolean = false, flash: Boolean = false, late: Boolean = false) {
+    private fun cleanNow(why: String, overSheet: Boolean = false, flash: Boolean = false, late: Boolean = false, userClean: Boolean = false) {
+        if (!userClean) return
         turnsSinceClean = 0
         when {
             offerShown || troubleShown -> Log.i(TAG, "clean left to the question: $why")
@@ -728,6 +729,7 @@ open class LibbyReadActivity : Activity(), com.bookedos.reader.ui.ScreenCleans.C
         // only while this window is resumed: a settle, a jump or a turn burst falling due after More > Settings (or another
         // screen of this app) has opened over it would flash that screen, as the backend only asks whether some screen of
         // the app is in front. Not its window's focus: that comes after onResume, whose palette clean would be dropped.
+        if (q == UpdateQuality.TEXT) return false
         if (unseen || !backend.fastPathAvailable || !InFront.resumed(this)) return false
         // a flash: a dark clean asked just before it (closeSheet's, for Flash the screen) stands aside (askWhenShown)
         if (q == UpdateQuality.FLASH) PanelClean.flashAsked()
@@ -1043,7 +1045,6 @@ open class LibbyReadActivity : Activity(), com.bookedos.reader.ui.ScreenCleans.C
         })
         action("Text", Design.Icon.TEXT) { openTypography() }
         action("Contents", Design.Icon.LIST) { openToc() }
-        action("Search", Design.Icon.SEARCH) { openSearch() }
         action("Notes", Design.Icon.MARKER) { openNotes() }
         action("More", Design.Icon.MORE) { openMore() }
         addView(row)
@@ -1052,32 +1053,10 @@ open class LibbyReadActivity : Activity(), com.bookedos.reader.ui.ScreenCleans.C
 
     private fun showChrome() {
         clearSelection(); updateStatus(); bookmarkButton.setMarked(where.bookmarked); chrome.visibility = View.VISIBLE; topBar.visibility = View.VISIBLE
-        // dark pages: the two bars cleaned once they are up, as the reading screen does (barsRect there): the book's
-        // text under them left a darker residue in the menu (2026-11-14)
-        // The clean waits for the menu's own paint to finish (MENU_CLEAN_MS): asked at once, the daemon folded it into
-        // that paint and the flash came while the menu was still drawing in (2026-11-14)
-        main.removeCallbacks(menuClean)
-        if (prefs.darkMode) {
-            // the menu painted by our own page update once its frame is drawn (the daemon's settle stands aside for it): left
-            // to the settle, a dark page's settle paints and cleans in one flash and the menu came up inside it
-            afterFrames(2) { if (chrome.visibility == View.VISIBLE) requestPageUpdate(UpdateQuality.TEXT) }
-            main.postDelayed(menuClean, MENU_CLEAN_MS)
-        }
-    }
-    private val menuClean = Runnable {
-        if (chrome.visibility == View.VISIBLE && !unseen && backend.fastPathAvailable && InFront.resumed(this)) askWhenShown(UpdateQuality.CLEAN, area = ::barsRect)
-    }
-
-    /** The two menu bars on screen, nothing else; the page before they have a size. */
-    private fun barsRect(): Rect {
-        val r = Rect(); val loc = IntArray(2)
-        for (v in listOf(topBar, chrome)) { if (v.width == 0 || v.height == 0) continue; v.getLocationOnScreen(loc); r.union(Rect(loc[0], loc[1], loc[0] + v.width, loc[1] + v.height)) }
-        if (r.isEmpty) { root.getLocationOnScreen(loc); return Rect(loc[0], loc[1], loc[0] + root.width, loc[1] + root.height) }
-        return r
     }
     private fun hideChrome() {
         val was = topBar.visibility == View.VISIBLE || chrome.visibility == View.VISIBLE
-        topBar.visibility = View.GONE; chrome.visibility = View.GONE; main.removeCallbacks(menuClean)
+        topBar.visibility = View.GONE; chrome.visibility = View.GONE
         // the page asked for once the frame without the bars is drawn: asked at once, the daemon could paint the frame
         // still on screen, the menu with it, and the menu came back after its X (2026-11-14: "pops up again")
         if (was) afterFrames(2) { if (topBar.visibility != View.VISIBLE && chrome.visibility != View.VISIBLE) requestPageUpdate(UpdateQuality.TEXT) }
@@ -1274,8 +1253,8 @@ open class LibbyReadActivity : Activity(), com.bookedos.reader.ui.ScreenCleans.C
         if (skinned && fn > 0 && fp > 0) { c.addView(row("Jump to furthest read", pageLabel(fp.toFloat() / fn), 0) { closeSheet(); seekPercent(fp.toFloat() / fn, "furthest read") }); c.addView(Design.rowRule(this)) }
         // the one bookmark (toggleBookmark keeps one): found in Libby's marks when the row is tapped, so the sheet opens at once
         if (skinned && (where.bookmarked || lastBookmark != null)) { c.addView(row("Jump to bookmark", lastBookmark?.let { pageLabel(it.percent) } ?: "", 0) { closeSheet(); withMarks { bookmarks, _ -> lastBookmark = bookmarks.firstOrNull(); val m = bookmarks.firstOrNull(); if (m != null) goToMark(m) else PanelClean.toast(this, "No bookmark yet") } }); c.addView(Design.rowRule(this)) }
-        c.addView(row("Clean the screen", "", 0) { closeSheet(); cleanNow("Clean the screen") }); c.addView(Design.rowRule(this))
-        if (prefs.darkMode) { c.addView(row("Flash the screen", "", 0) { closeSheet(); cleanNow("Flash the screen", flash = true) }); c.addView(Design.rowRule(this)) }
+        c.addView(row("Clean the screen", "", 0) { closeSheet(); cleanNow("Clean the screen", userClean = true) }); c.addView(Design.rowRule(this))
+        if (prefs.darkMode) { c.addView(row("Flash the screen", "", 0) { closeSheet(); cleanNow("Flash the screen", flash = true, userClean = true) }); c.addView(Design.rowRule(this)) }
         c.addView(row("Status Line Options", "", 0) { closeSheet(); openStatusSheet() }); c.addView(Design.rowRule(this))
         if (titleId.isNotBlank()) {
             val finished = store.readPercent(titleId) >= 100
