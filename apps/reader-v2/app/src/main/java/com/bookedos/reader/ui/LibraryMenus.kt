@@ -53,7 +53,7 @@ internal class LibraryMenus(a: LibraryActivity) : LibraryViews(a) {
     }
 
     fun sortMenu(order: List<String>, name: (String) -> String, pick: (String) -> Unit) {
-        val common = listOf("recent", "opened", "added", "title", "author")
+        val common = listOf("recent", "opened", "added", "title", "author", "my_rating")
         val rest =
             listOf(
                 "format",
@@ -161,7 +161,13 @@ internal class LibraryMenus(a: LibraryActivity) : LibraryViews(a) {
                 adapter = ArrayAdapter(a, android.R.layout.simple_spinner_dropdown_item, items)
                 minimumHeight = dp(48)
             }
-        val field = choices(fields.map { it.replace('_', ' ').replaceFirstChar(Char::uppercase) })
+        val field =
+            choices(
+                fields.map {
+                    if (it == "rating") "Catalog rating"
+                    else it.replace('_', ' ').replaceFirstChar(Char::uppercase)
+                }
+            )
         val operator = choices(options.map { it.first })
         val box =
             column().apply {
@@ -286,7 +292,11 @@ internal class LibraryMenus(a: LibraryActivity) : LibraryViews(a) {
             heading("Reading status")
             for (s in listOf("Unread", "Reading", "Finished", "On hold", "Unknown")) {
                 if (s in statuses || s == draft.status)
-                    choice(s, s == draft.status, statuses[s] ?: 0) {
+                    choice(
+                        if (s == "Finished") "Read" else s,
+                        s == draft.status,
+                        statuses[s] ?: 0,
+                    ) {
                         draft = draft.copy(status = if (draft.status == s) "" else s)
                     }
             }

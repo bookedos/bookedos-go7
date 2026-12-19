@@ -13,6 +13,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import com.bookedos.reader.data.Db
+import com.bookedos.reader.data.KoProgress
 import com.bookedos.reader.data.Prefs
 import com.bookedos.reader.data.Typography
 import org.json.JSONObject
@@ -45,6 +46,10 @@ class SettingsActivity : Activity() {
         frame = FrameLayout(this).apply { setBackgroundColor(Design.PAPER); addView(root) }
         Eink.insetForStatusBar(frame)
         setContentView(frame)
+        if (savedInstanceState == null && intent.getBooleanExtra("koProgress", false)) {
+            expanded.add("Library")
+            progressFolder(KoProgress(this))
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) { super.onSaveInstanceState(outState); outState.putStringArray("expanded", expanded.toTypedArray()) }
@@ -212,10 +217,29 @@ class SettingsActivity : Activity() {
         box!!.addView(Design.switchRow(this, "Status on covers", prefs.coverStatus, true, "Show reading status in Covers. New lasts up to seven days in Covers.") { prefs.coverStatus = !prefs.coverStatus; build() })
         box!!.addView(Design.rowRule(this))
 
-        box!!.addView(LinearLayout(this).apply {
-            addView(Design.text(context, "KOReader opens compatible files. Each reader saves its own place. Percentages here come from BookedReader or Libby.", 15f, 400))
-            setPadding(Design.dp(context, 20f), Design.dp(context, 10f), Design.dp(context, 20f), Design.dp(context, 12f))
+        val ko = KoProgress(this)
+        val state = when {
+            !ko.connected -> "Connect"
+            !ko.authorized -> "Reconnect"
+            ko.lastSync == 0L -> "Waiting"
+            else -> "Connected"
+        }
+        box!!.addView(Design.choiceRow(this, "KOReader progress",
+            "Share saved percentages and Read status. Each reader keeps its own place.", state, false) {
+            progressFolder(ko)
         })
+        if (Db.of(this).readableDatabase.rawQuery("SELECT 1 FROM removed_history LIMIT 1", null).use { it.moveToFirst() }) {
+            box!!.addView(Design.rowRule(this))
+            box!!.addView(Design.choiceRow(this, "Removed book history", "Read marks and ratings kept for reimport.", "Clear", false) {
+                Design.dialog(this).setTitle("Clear removed book history?")
+                    .setMessage("This keeps the ratings and Read marks for books still in your library.")
+                    .setNegativeButton("Cancel",null)
+                    .setPositiveButton("Clear") { _, _ ->
+                        Db.of(this).writableDatabase.delete("removed_history",null,null)
+                        build()
+                    }.show()
+            })
+        }
 
         // named as Add books names it (2026-09-24: Local, Libby, Web Catalog)
         section("Web Catalog")
@@ -279,8 +303,33 @@ class SettingsActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() { if (sheet != null) { if (statusSheet?.back() != true) closeSheet() } else @Suppress("DEPRECATION") super.onBackPressed() }
 
+    private fun progressFolder(ko: KoProgress) {
+        val last = when {
+            ko.connected && !ko.authorized -> "Access lost. Choose the folder again.\n\n"
+            ko.lastSync > 0 -> "Last checked " + java.text.DateFormat.getDateTimeInstance(
+                java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(java.util.Date(ko.lastSync)) + "\n\n"
+            else -> ""
+        }
+        val dialog = Design.dialog(this).setTitle("KOReader progress")
+            .setMessage(last + "In KOReader, go to Settings → Document → Book metadata location. Choose koreader/docsettings, then turn a page and return Home.\n\nHere, choose that same folder. Reader only reads saved progress for books you opened in KOReader. The hashdocsettings folder also works.")
+            .setPositiveButton("Choose folder") { _, _ ->
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                    .putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,
+                        android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents","primary:koreader/docsettings")), 8)
+            }.setNegativeButton("Cancel", null)
+        if (ko.connected) dialog.setNeutralButton("Disconnect") { _, _ -> ko.disconnect(); build() }
+        dialog.show()
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 8 && resultCode == RESULT_OK) data?.data?.let { tree ->
+            runCatching { KoProgress(this).connect(tree) }.onFailure {
+                PanelClean.toast(this, "Choose KOReader’s docsettings or hashdocsettings folder.", long = true)
+            }
+            build()
+        }
         if (requestCode == 7 && resultCode == RESULT_OK) data?.data?.let { tree ->
             try { contentResolver.takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
             prefs.dictionaryDir = tree.toString()

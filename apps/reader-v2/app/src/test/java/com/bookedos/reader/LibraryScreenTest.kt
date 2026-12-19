@@ -486,4 +486,51 @@ class LibraryScreenTest {
                 }
         assertTrue(small.toString(), small.isEmpty())
     }
+
+    @Test
+    fun oneTapRatingAndClearKeepAboutOpen() {
+        start()
+        info().performClick()
+        waitUntil { text("My rating") != null }
+        val id = db.bookByUri("content://fixtures/0")!!.id
+        fun choose(n: Int) {
+            views().single { it.contentDescription == "$n of 5 stars" }.performClick()
+            waitUntil { LibraryMetadata(db).snapshot()[id]?.rating == n }
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        choose(4)
+        choose(1)
+        choose(5)
+        text("Clear")!!.performClick()
+        waitUntil { LibraryMetadata(db).snapshot()[id]?.rating == 0 }
+        assertNotNull(text("Reviews"))
+        assertEquals(0L, db.book(id)!!.opened)
+        assertNull(shadowOf(activity).nextStartedActivity)
+    }
+
+    @Test
+    fun ratingRowReflowsAfterSplitScreenResize() {
+        start()
+        info().performClick()
+        waitUntil { text("My rating") != null }
+        val title = text("My rating")!!
+        val row = title.parent as ViewGroup
+        val clear = text("Clear", row)!!
+        val stars = views(row).filterIsInstance<android.widget.RadioButton>()
+        assertEquals(5, stars.size)
+        val density = activity.resources.displayMetrics.density
+        for (width in listOf(550, 310, 560)) {
+            val actual = (width * density).toInt()
+            row.measure(
+                View.MeasureSpec.makeMeasureSpec(actual, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+            )
+            row.layout(0, 0, actual, row.measuredHeight)
+            val group = stars.first().parent as ViewGroup
+            assertTrue(group.left >= 0 && group.right <= actual)
+            assertTrue(clear.left >= title.right)
+            if (width == 310) assertTrue(group.top >= clear.bottom)
+            else assertTrue(group.right <= clear.left)
+        }
+    }
 }

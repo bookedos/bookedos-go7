@@ -135,7 +135,7 @@ class LibraryDataTest {
         w.version = 6
         db6.close()
         val upgraded = Db(ctx)
-        assertEquals(7, upgraded.readableDatabase.version)
+        assertEquals(8, upgraded.readableDatabase.version)
         val metadata = LibraryMetadata(upgraded)
         var n = 0
         metadata.backfill({ ++n < 3 }, {})
@@ -194,10 +194,11 @@ class LibraryDataTest {
         db.recordOpen(id)
         assertEquals("Started", snapshot().single().ribbon(then))
         val record = db.book(id)!!
-        record.finished = true
+        db.saveFinished(id, true)
         record.progress = 0.37f
         db.saveProgress(record)
-        assertEquals("37%", snapshot().single().ribbon(then))
+        assertEquals("Read", snapshot().single().ribbon(then))
+        assertEquals("Read · 37%", snapshot().single().progress)
         record.progress = 1f
         db.saveProgress(record)
         assertEquals("Read", snapshot().single().ribbon(then))
@@ -241,7 +242,8 @@ class LibraryDataTest {
         assertTrue(LibraryQuery("rating:>=4.5").parse()(row))
         assertTrue(row.meta.identifiers.isEmpty())
         store.review(id, Review("", "", "Saved note", 3, false, ""))
-        assertEquals("3 / 5", snapshot().single().column("rating"))
+        assertEquals("4.5 / 5", snapshot().single().column("rating"))
+        assertEquals("—", snapshot().single().column("my_rating"))
         store.clearReview(id)
         db.rename(id, "Another book", b.author)
         assertEquals("—", snapshot().single().column("rating"))
@@ -261,7 +263,7 @@ class LibraryDataTest {
         assertTrue(store.reviews(id).first().spoiler)
         val e = snapshot().single()
         assertTrue(LibraryQuery("""tag:"=Mystery" and not status:finished""").parse()(e))
-        assertTrue(LibraryQuery("(language:fr or language:en) rating:>=4").parse()(e))
+        assertFalse(LibraryQuery("(language:fr or language:en) rating:>=4").parse()(e))
         assertFalse(LibraryQuery("Quicksilver").parse()(e))
         assertTrue(Scope(collection = col).matches(e))
         assertTrue(runCatching { LibraryQuery("text:read").parse() }.isFailure)
@@ -569,5 +571,213 @@ class LibraryDataTest {
             sorted.map { it.column("category") },
         )
         assertTrue(rows.all { LibraryQuery("category:=Fiction").parse()(it) })
+    }
+
+    private fun save(p: Double, complete: Boolean = false) =
+        KoSave(p, complete, p == 1.0, "book.epub", "id")
+
+    @Test
+    fun koProgressOnlyReplacesTheDisplayedPercentage() {
+        val id = add()
+        val b =
+            db.book(id)!!.apply {
+                opened = 23
+                page = 34
+                pageCount = 101
+                token = 42
+                anchor = "paragraph"
+                progress = .34f
+            }
+        db.saveProgress(b)
+        val now = System.currentTimeMillis() + 10
+        assertTrue(ReadingHistory.accept(db, id, save(.076), now))
+        val e = snapshot().single()
+        assertEquals("7%", e.ribbon(now))
+        assertTrue(e.fromKo)
+        assertEquals(34, e.internalPercent)
+        assertFalse(ReadingHistory.accept(db, id, save(.97), now - 1))
+        val after = db.book(id)!!
+        assertEquals("paragraph", after.anchor)
+        assertEquals(42L, after.token)
+        assertEquals(23L, after.opened)
+        assertEquals(34, after.page)
+    }
+
+    @Test
+    fun finishedStaysReadAcrossReadersAndOnlyExplicitResetClearsIt() {
+        val id = add()
+        val stale = db.book(id)!!
+        val t = System.currentTimeMillis() - 2000
+        ReadingHistory.accept(db, id, save(.9999), t)
+        assertEquals("99%", snapshot().single().progress)
+        ReadingHistory.accept(db, id, save(.8, true), t + 1)
+        assertEquals("Read", snapshot().single().progress)
+        ReadingHistory.accept(db, id, save(.12, true), t + 2)
+        assertEquals("Read · 12%", snapshot().single().progress)
+        assertEquals("12", snapshot().single().sortField("progress"))
+        stale.progress = .04f
+        db.saveProgress(stale, false)
+        assertTrue(db.book(id)!!.finished)
+        assertEquals("Read · 4%", snapshot().single().progress)
+        assertEquals("Read", snapshot().single().ribbon(t))
+        assertTrue(Scope(status = "Finished").matches(snapshot().single()))
+        db.saveFinished(id, false)
+        assertFalse(ReadingHistory.accept(db, id, save(.12, true), t + 2))
+        assertEquals("Unread", snapshot().single().status)
+        ReadingHistory.accept(db, id, save(.22, true), System.currentTimeMillis() + 10)
+        assertFalse(db.book(id)!!.finished)
+    }
+
+    @Test
+    fun internalEndAndManualCompletionSurviveStaleSaves() {
+        val id = add()
+        val b = db.book(id)!!
+        b.progress = .8f
+        db.saveProgress(b, false)
+        db.saveFinished(id, true)
+        db.saveProgress(b, false)
+        assertEquals("Read", snapshot().single().progress)
+        b.progress = .12f
+        db.saveProgress(b, false)
+        assertEquals("Read · 12%", snapshot().single().progress)
+        b.progress = 1f
+        db.saveProgress(b, true)
+        assertEquals("Read", snapshot().single().progress)
+        db.saveFinished(id, false)
+        db.saveProgress(b, false)
+        assertEquals("Unread", snapshot().single().status)
+        assertFalse(db.book(id)!!.finished)
+    }
+
+    @Test
+    fun personalScoresNeverInheritPublicStarsAndUnratedIsAlwaysLast() {
+        val ids = (1..4).map(::add)
+        val original = db.books().map { it.opened }
+        val book = db.book(ids.last())!!
+        store.catalogRating(book.id, book.title, book.author, 5.0)
+        for ((i, n) in listOf(1, 5, 4).withIndex()) ReadingHistory.rate(db, ids[i], n)
+        fun ordered(key: String) =
+            LibraryQuery.sorted(snapshot(), listOf(key)).map { it.data.rating }
+        assertEquals(listOf(5, 4, 1, 0), ordered("-my_rating"))
+        assertEquals(listOf(1, 4, 5, 0), ordered("my_rating"))
+        assertEquals(2, snapshot().count(LibraryQuery("my_rating:>=4").parse()))
+        assertEquals("-my_rating", LibraryQuery.promote(listOf("-recent"), "my_rating").first())
+        ReadingHistory.rate(db, ids[2], null)
+        assertEquals(listOf(5, 1, 0, 0), ordered("-my_rating"))
+        assertEquals(original, db.books().map { it.opened })
+        assertTrue(runCatching { ReadingHistory.rate(db, ids[1], 6) }.isFailure)
+        assertEquals("5.0 / 5", snapshot().first { it.item.localId == book.id }.column("rating"))
+    }
+
+    @Test
+    fun v7MigratesPersonalStarsWithoutTreatingReviewsAsRatings() {
+        val a = add(1)
+        val b = add(2)
+        store.review(a, Review("", "", "Old", 3, false, ""))
+        store.review(b, Review("Public", "Lee", "Text", 5, false, ""))
+        db.writableDatabase.execSQL("UPDATE books SET opened=123,progress=1 WHERE id=?", arrayOf(a))
+        val w = db.writableDatabase
+        w.execSQL("DROP TRIGGER remove_history")
+        w.execSQL("DROP TABLE reading_history")
+        w.execSQL("DROP TABLE removed_history")
+        db.onUpgrade(w, 7, 8)
+        assertEquals(3, store.snapshot()[a]!!.rating)
+        assertTrue(db.book(a)!!.finished)
+        assertTrue(store.snapshot()[b]?.rating in listOf(null, 0))
+        ReadingHistory.rate(db, a, null)
+        assertEquals("—", snapshot().first { it.item.localId == a }.column("my_rating"))
+    }
+
+    @Test
+    fun exactReimportRestoresHistoryWithoutConfusingSimilarTitles() {
+        val a = add(1)
+        val b = add(2)
+        val file = File(ctx.cacheDir, "record.txt").apply { writeText("same") }
+        db.saveFinished(a, true)
+        ReadingHistory.rate(db, a, 4)
+        ReadingHistory.remember(db, a, file)
+        db.deleteBook(a)
+        file.writeText("diff")
+        ReadingHistory.restore(db, b, file)
+        assertFalse(db.book(b)!!.finished)
+        file.writeText("same")
+        ReadingHistory.restore(db, b, file)
+        assertTrue(db.book(b)!!.finished)
+        assertEquals(4, snapshot().single().data.rating)
+    }
+
+    @Test
+    fun parseOnlyTopLevelSavedProgressAndIgnoreLua() {
+        val raw =
+            """-- generated
+return {
+    ["doc_path"] = "/storage/book.epub",
+    ["partial_md5_checksum"] = "test",
+    ["percent_finished"] = 0.13,
+    ["summary"] = {
+        ["status"] = "complete",
+    },
+}"""
+        val value = KoMetadata.parse(raw)!!
+        assertEquals(.13, value.fraction, .0001)
+        assertTrue(value.complete)
+        assertFalse(value.wholeEnd)
+        for (v in listOf("-1", "1.1", "NaN", "nil", "os.execute('test')")) assertNull(
+            KoMetadata.parse(raw.replace("0.13", v))
+        )
+        assertNull(KoMetadata.parse(raw.dropLast(2)))
+        assertNull(KoMetadata.parse(" ".repeat(KoMetadata.LIMIT + 1)))
+        assertTrue(KoMetadata.parse(raw.replace("0.13", "1"))!!.wholeEnd)
+        assertFalse(
+            KoMetadata.parse(
+                    raw.replace("0.13", "1")
+                        .replace("return {", "return {\n    [\"handmade_flows_enabled\"] = true,")
+                )!!
+                .wholeEnd
+        )
+    }
+
+    @Test
+    fun koHandoffNamesRemainStableForExistingAndNewBooks() {
+        val ko = KoProgress(ctx)
+        val old = add(10)
+        val previous = File("$old.epub")
+        Prefs(ctx).externalOpen(old, db.recordOpen(old))
+        ko.prepare(old)
+        assertEquals("${ctx.packageName}-$old.epub", ko.handoffName(old, previous))
+        val id = add(11)
+        val file = File("$id.epub")
+        ko.prepare(id)
+        val name = ko.handoffName(id, file)
+        assertTrue(name.startsWith("${ctx.packageName}-$id-"))
+        assertTrue(name.endsWith(".epub"))
+        ko.prepare(id)
+        assertEquals(name, KoProgress(ctx).handoffName(id, file))
+        assertFalse(ko.sync(db))
+    }
+
+    @Test
+    fun manualResetIgnoresPreviousEndUntilANewEndIsReached() {
+        val id = add(55)
+        val now = System.currentTimeMillis()
+        ReadingHistory.accept(db, id, save(1.0), now - 1000)
+        assertTrue(db.book(id)!!.finished)
+        db.saveFinished(id, false)
+        ReadingHistory.accept(db, id, save(1.0), now + 100)
+        assertFalse(db.book(id)!!.finished)
+        ReadingHistory.accept(db, id, save(.32), now + 200)
+        assertEquals("32%", snapshot().single().progress)
+        ReadingHistory.accept(db, id, save(1.0), now + 300)
+        assertTrue(db.book(id)!!.finished)
+    }
+
+    @Test
+    fun failedScoreUpdateDoesNotTouchAnotherRecord() {
+        val id = add(89)
+        val missing = add(90)
+        db.deleteBook(missing)
+        ReadingHistory.rate(db, id, 5)
+        assertTrue(runCatching { ReadingHistory.rate(db, missing, 2) }.isFailure)
+        assertEquals(5, store.snapshot().getValue(id).rating)
     }
 }

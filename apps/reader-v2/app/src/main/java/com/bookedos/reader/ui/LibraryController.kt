@@ -55,7 +55,7 @@ internal class LibraryController(
     private var draft = saved?.getString("filters")?.let { Scope.from(JSONObject(it)) }
     private var selection = saved?.getLongArray("selection")?.toMutableSet()
     private var imports = saved?.getLongArray("imports")?.toSet()
-    private val columns = listOf("format", "category", "series", "rating", "added")
+    private val columns = listOf("format", "category", "series", "my_rating", "rating", "added")
     private var comparison =
         state.optString("column", if (state.optBoolean("categoryColumn")) "category" else "format")
     private var editing = false
@@ -107,6 +107,8 @@ internal class LibraryController(
             "opened" to "Last opened",
             "added" to "Date added",
             "series_index" to "Series number",
+            "my_rating" to "My rating",
+            "rating" to "Catalog rating",
             "date" to "Publication date",
         )
     private val lastPage
@@ -410,6 +412,23 @@ internal class LibraryController(
         field.clearFocus()
     }
 
+    private val ko = KoProgress(a)
+    private val retrySave = Runnable { syncProgress(false) }
+
+    fun checkProgress() {
+        if (!ko.connected) return
+        syncProgress(true)
+        root.removeCallbacks(retrySave)
+        root.postDelayed(retrySave, 1600L)
+    }
+
+    private fun syncProgress(backfill: Boolean) {
+        if (closed) return
+        indexing.submit {
+            if (ko.sync(db, backfill) { !closed }) a.runOnUiThread { refresh(shelf) }
+        }
+    }
+
     fun refresh(current: Shelf?) {
         if (closed) return
         shelf = current
@@ -536,6 +555,7 @@ internal class LibraryController(
     }
 
     fun close() {
+        root.removeCallbacks(retrySave)
         viewport.removeCallbacks(resized)
         closed = true
         loading?.cancel(false)
@@ -853,7 +873,11 @@ internal class LibraryController(
                 val v =
                     if (e == null)
                         button(
-                                (if (key == "added") "Added" else sortName(key)) +
+                                (when (key) {
+                                    "added" -> "Added"
+                                    "rating" -> "Catalog"
+                                    else -> sortName(key)
+                                }) +
                                     if (order.first().removePrefix("-") == key) arrow(order.first())
                                     else ""
                             ) {
@@ -868,7 +892,18 @@ internal class LibraryController(
                     0,
                 )
                 v.gravity =
-                    (if (key == "status") Gravity.END else Gravity.START) or Gravity.CENTER_VERTICAL
+                    (if (key == "status" || key == "my_rating") Gravity.END else Gravity.START) or
+                        Gravity.CENTER_VERTICAL
+                if (key == "my_rating" && e != null && e.data.rating > 0) {
+                    v.text = e.data.rating.toString()
+                    v.contentDescription = "My rating, ${e.data.rating} of 5 stars"
+                    val star =
+                        a.getDrawable(com.bookedos.reader.R.drawable.personal_rating)!!.mutate()
+                    star.setTint(ink)
+                    star.setBounds(0, 0, dp(16), dp(16))
+                    v.compoundDrawablePadding = dp(3)
+                    v.setCompoundDrawablesRelative(null, null, star, null)
+                }
                 // Keep a complete status word at large font sizes even in split-screen.
                 if (key == "status" && (narrow || editing)) {
                     val width =
@@ -905,10 +940,10 @@ internal class LibraryController(
                 cell("title", e?.item?.title.orEmpty(), if (narrow) 3f else 2.25f)
                 if (!narrow) {
                     cell("author", e?.item?.author.orEmpty(), 1.42f)
-                    cell(column, extra, 1.18f)
+                    cell(column, extra, if (column == "my_rating") 1.48f else 1.18f)
                 }
             }
-            cell("status", e?.progress.orEmpty(), 1f)
+            cell("status", e?.rereadPercent?.let { "Read\n$it%" } ?: e?.progress.orEmpty(), 1f)
             if (e != null) addView(about(e) { openAbout(e) }, dp((48 * scale).toInt()), dp(48))
             else
                 addView(
@@ -1074,6 +1109,26 @@ internal class LibraryController(
                             },
                             ::openAbout,
                             bind,
+                            { score, report ->
+                                jobs.submit {
+                                    val success =
+                                        runCatching {
+                                                ReadingHistory.rate(db, requireNotNull(id), score)
+                                            }
+                                            .isSuccess
+                                    a.runOnUiThread {
+                                        if (!closed) {
+                                            if (success) {
+                                                e.data.rating = score ?: 0
+                                                ratingsChanged = true
+                                                if (history.isEmpty()) refresh(shelf)
+                                                else anchor = e.key
+                                            }
+                                            if (token == frame) report(success)
+                                        }
+                                    }
+                                }
+                            },
                         )
                     detailScroll = screen.scroll
                     if (root.childCount > 1) root.removeViewAt(1)

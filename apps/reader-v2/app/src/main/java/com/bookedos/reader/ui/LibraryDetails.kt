@@ -28,6 +28,7 @@ internal class LibraryDetails(
         step: (Int) -> Unit,
         open: (LibraryEntry) -> Unit,
         bind: (View, ShelfItem) -> Unit,
+        rate: (Int?, (Boolean) -> Unit) -> Unit,
     ): Screen {
         val item = e.item
         val id = (item as? ShelfItem.Book)?.book?.id
@@ -88,12 +89,20 @@ internal class LibraryDetails(
                                 label(item.author, 19).apply { setPadding(0, dp(4), 0, dp(12)) }
                             )
                         val m = e.meta
+                        val reader = if (e.fromKo) "KOReader" else "BookedReader"
+                        val ko = KoProgress(a)
+                        val stale =
+                            e.fromKo &&
+                                (!ko.authorized ||
+                                    e.external && e.data.history.koTime < e.item.opened)
                         val reading =
                             when {
                                 item !is ShelfItem.Book -> e.progress
-                                e.progress == "Opened" ->
-                                    "Opened in KOReader · progress unavailable"
-                                e.status == "Reading" -> "BookedReader · ${e.progress}"
+                                e.reread -> "Read\nRereading at ${e.rereadPercent}% in $reader"
+                                e.progress == "Opened" -> "KOReader · No saved progress yet"
+                                e.status == "Reading" && stale ->
+                                    "KOReader · ${e.progress} (last saved)"
+                                e.status == "Reading" -> "$reader · ${e.progress}"
                                 else -> e.progress
                             }
                         val facts =
@@ -102,20 +111,34 @@ internal class LibraryDetails(
                         addView(
                             label(facts.joinToString("\n"), 16).apply { setLineSpacing(0f, 1.18f) }
                         )
+                        if (stale && e.reread) addView(label("Last saved in KOReader", 15))
                         if (
                             item is ShelfItem.Book &&
-                                (e.external || Prefs(a).readerChoice == "KOReader") &&
-                                e.progress != "Opened" &&
-                                item.source != Source.LIBBY
-                        )
+                                item.source != Source.LIBBY &&
+                                (e.external || e.fromKo || Prefs(a).readerChoice == "KOReader") &&
+                                !ko.authorized
+                        ) {
                             addView(
-                                label("KOReader saves its place separately.", 15).apply {
-                                    setTextColor(muted)
+                                button(
+                                    if (ko.connected) "Reconnect KOReader"
+                                    else "Connect KOReader progress"
+                                ) {
+                                    a.startActivity(
+                                        android.content
+                                            .Intent(a, SettingsActivity::class.java)
+                                            .putExtra("koProgress", true)
+                                    )
                                 }
                             )
+                        }
+                        val positions =
+                            if (e.koPercent != null && e.internalPercent != null)
+                                "BookedReader · ${e.internalPercent}%\nKOReader · ${e.koPercent}%"
+                            else ""
                         val technical =
                             label(
                                 listOf(
+                                        positions,
                                         e.format,
                                         m.publisher,
                                         m.date,
@@ -141,6 +164,7 @@ internal class LibraryDetails(
                 )
             }
         )
+        if (id != null) body.addView(PersonalStars(a).row(e.data.rating, rate))
         body.addView(
             row().apply {
                 addView(
@@ -152,12 +176,6 @@ internal class LibraryDetails(
                 if (id != null) addView(button("Edit category") { categories(id, e) })
             }
         )
-        if (item is ShelfItem.Book && item.source == Source.LOCAL) {
-            parentFolder(item.book)?.let { folder ->
-                val rule = e.folderRule ?: "None"
-                body.addView(button("Folder default · $rule") { folderRule(folder) })
-            }
-        }
         val panel = column()
         body.addView(panel)
         fun display(data: BookInfo?, loading: Boolean) {
@@ -339,6 +357,16 @@ internal class LibraryDetails(
             column().apply {
                 setPadding(dp(18), dp(6), dp(18), 0)
                 addView(label(explanation, 17))
+                val local = e.item as? ShelfItem.Book
+                if (local?.source == Source.LOCAL)
+                    parentFolder(local.book)?.let { folder ->
+                        addView(
+                            button("Folder default · ${e.folderRule ?: "None"}") {
+                                    folderRule(folder)
+                                }
+                                .apply { setTextColor(Design.DIALOG_INK) }
+                        )
+                    }
                 if (evidence.isNotBlank())
                     addView(label(evidence, 15).apply { setTextColor(muted) })
                 addView(

@@ -35,18 +35,35 @@ internal class LibraryEntry(
             ?: if (meta.subjects.isEmpty() && folderRule != null) setOf(folderRule)
             else Categories.assign(meta.subjects)
     val categories = Categories.expand(selected)
+    private val book: Db.Book? = (item as? ShelfItem.Book)?.book
+    val internalPercent: Int? =
+        book?.let { ReadingTime.percent(it.page, it.pageCount, it.progress) }
+    val koPercent: Int? =
+        data.history.koFraction?.let {
+            if (it == 1.0) 100 else (it * 100 + 1e-7).toInt().coerceIn(0, 99)
+        }
+    val fromKo = data.history.koActive && koPercent != null
+    private val percent: Int? = if (fromKo) koPercent else internalPercent
     val chip = ShelfList.chip(item).orEmpty()
     val status =
         when {
             item is ShelfItem.LibbyHold -> "On hold"
             item is ShelfItem.LibbyLoan && item.read < 0 && item.opened == 0L -> "Unknown"
-            chip == "UNREAD" -> "Unread"
+            data.history.reset -> "Unread"
             chip == "FINISHED" -> "Finished"
+            fromKo -> "Reading"
+            chip == "UNREAD" -> "Unread"
             else -> "Reading"
         }
+    val rereadPercent =
+        percent?.takeIf { status == "Finished" && data.history.rereading && it < 100 }
+    val reread = rereadPercent != null
     val progress =
         when {
-            status == "Finished" -> status
+            reread -> "Read · $rereadPercent%"
+            status == "Finished" -> "Read"
+            status == "Unread" -> "Unread"
+            fromKo -> "$koPercent%"
             chip.endsWith("% COMPLETED") -> chip.substringBefore(" ")
             external && status == "Reading" -> "Opened"
             else -> status
@@ -62,15 +79,13 @@ internal class LibraryEntry(
                 }
 
     private val rating =
-        data.rating.takeIf { it > 0 }?.toString()
-            ?: data.catalogRating?.let {
-                java.lang.String.format(java.util.Locale.ROOT, "%.1f", it)
-            }
+        data.catalogRating?.let { java.lang.String.format(java.util.Locale.ROOT, "%.1f", it) }
 
     fun column(key: String) =
         when (key) {
             "series" -> seriesLabel
             "category" -> selected.firstOrNull() ?: Categories.REVIEW
+            "my_rating" -> data.rating.takeIf { it in 1..5 }?.let { "$it / 5" }.orEmpty()
             "rating" -> rating?.let { "$it / 5" }.orEmpty()
             "added" -> fields["added"]?.firstOrNull().orEmpty()
             else -> format
@@ -95,7 +110,7 @@ internal class LibraryEntry(
             field("title", item.title)
             field("author", item.author, *meta.authors.toTypedArray())
             field("format", format)
-            field("status", status)
+            field("status", status, if (status == "Finished") "Read" else "")
             field("source", item.source.label)
             field("series", meta.series)
             field("series_index", meta.number?.toString().orEmpty())
@@ -103,6 +118,7 @@ internal class LibraryEntry(
             field("publisher", meta.publisher)
             field("date", meta.date)
             field("rating", rating.orEmpty())
+            field("my_rating", data.rating.takeIf { it in 1..5 }?.toString().orEmpty())
             field("identifier", *meta.identifiers.toTypedArray())
             field("category", *categories.sorted().toTypedArray())
             field("tag", *meta.subjects.map { it.term }.toTypedArray())
@@ -123,7 +139,7 @@ internal class LibraryEntry(
             "progress" ->
                 when (status) {
                     "Unread" -> "0"
-                    "Finished" -> "100"
+                    "Finished" -> if (reread) percent.toString() else "100"
                     else -> progress.takeIf { it.endsWith("%") }?.dropLast(1)
                 }
             "category" -> selected.firstOrNull()?.let(::normalized)
@@ -264,7 +280,7 @@ internal class LibraryQuery(input: String) {
         val op = listOf("<=", ">=", "=", "<", ">").firstOrNull { text.startsWith(it) }.orEmpty()
         val value = text.removePrefix(op)
         require(value.isNotEmpty()) { "Add a value" }
-        val numeric = key == "series_index" || key == "rating"
+        val numeric = key == "series_index" || key == "rating" || key == "my_rating"
         if (numeric) require(value.toDoubleOrNull()?.isFinite() == true) { "Enter a number" }
         return { e ->
             val candidates = if (key.isEmpty()) e.terms else e.fields[key].orEmpty()
@@ -300,6 +316,7 @@ internal class LibraryQuery(input: String) {
                 "publisher",
                 "date",
                 "rating",
+                "my_rating",
                 "identifier",
                 "category",
                 "tag",
@@ -312,7 +329,16 @@ internal class LibraryQuery(input: String) {
                 if (current?.removePrefix("-") == field) {
                     if (current.startsWith("-")) field else "-$field"
                 } else if (
-                    field in listOf("recent", "opened", "added", "progress", "rating", "date")
+                    field in
+                        listOf(
+                            "recent",
+                            "opened",
+                            "added",
+                            "progress",
+                            "rating",
+                            "my_rating",
+                            "date",
+                        )
                 )
                     "-$field"
                 else field
@@ -349,6 +375,7 @@ internal class LibraryQuery(input: String) {
                             "added",
                             "opened",
                             "rating",
+                            "my_rating",
                             "progress",
                             "series_index" -> av.toDouble().compareTo(bv.toDouble())
                             else -> av.compareTo(bv)
@@ -359,6 +386,9 @@ internal class LibraryQuery(input: String) {
                                 a.meta.number ?: Double.MAX_VALUE,
                                 b.meta.number ?: Double.MAX_VALUE,
                             )
+                }
+                if (result == 0 && specs.firstOrNull()?.first == "my_rating") {
+                    result = b.item.recent.compareTo(a.item.recent)
                 }
                 if (result == 0 && specs.firstOrNull()?.first == "recent") {
                     result = b.item.localId.compareTo(a.item.localId)
@@ -387,7 +417,7 @@ internal data class Scope(
 
     fun labels(groups: List<Db.Collection>) =
         listOf(
-                status,
+                if (status == "Finished") "Read" else status,
                 category,
                 author,
                 series,

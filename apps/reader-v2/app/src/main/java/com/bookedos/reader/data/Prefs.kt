@@ -33,8 +33,12 @@ class Prefs(context: Context) {
     fun externalOpen(id: Long, timestamp: Long) = p.edit().putLong("externalOpen:$id", timestamp).apply()
     fun openedExternally(book: Db.Book) = book.opened > 0 && p.getLong("externalOpen:${book.id}", 0) == book.opened
 
+    // Keep existing Trial users' choices during an in-place update. New installs stay opt-in.
+    private val upgradingTrial
+        get() = app.packageName == "com.bookedos.reader.librarytrial" && p.contains("experimentalState")
+
     var onlineBookDetails: Boolean
-        get() = p.getBoolean("onlineBookDetails", false)
+        get() = p.getBoolean("onlineBookDetails", upgradingTrial)
         set(value) = p.edit().putBoolean("onlineBookDetails", value).apply()
 
     var liftDarkCovers: Boolean
@@ -54,7 +58,9 @@ class Prefs(context: Context) {
     }
 
     internal var libraryState: String
-        get() = p.getString("libraryStateV2", null) ?: "{}"
+        get() = p.getString("libraryStateV2", null)
+            ?: (if (upgradingTrial) p.getString("experimentalState", null) else null)
+            ?: "{}"
         set(value) = p.edit().putString("libraryStateV2", value).apply()
 
     var typography: Typography

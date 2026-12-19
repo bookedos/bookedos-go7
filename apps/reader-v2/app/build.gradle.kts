@@ -46,8 +46,8 @@ android {
         manifestPlaceholders["readerLabel"] = "@string/app_name"
         minSdk = 30
         targetSdk = 36
-        versionCode = 5
-        versionName = "2.0.0"
+        versionCode = 6
+        versionName = "2.1.0"
         // one device, one ABI: nothing native ships today, and a library that brings native code will not add the other three
         ndk { abiFilters += "arm64-v8a" }
     }
@@ -64,7 +64,7 @@ android {
             isDebuggable = (project.findProperty("debuggable") as String?)?.toBoolean() ?: false
             (project.findProperty("idSuffix") as String?)?.let {
                 applicationIdSuffix = it
-                manifestPlaceholders["readerLabel"] = "Reader V2 Test"
+                manifestPlaceholders["readerLabel"] = if (it == ".librarytrial") "Reader Trial" else "Reader V2 Test"
             }
         }
     }

@@ -178,6 +178,7 @@ class Importer(private val context: Context, private val db: Db) {
         // Metadata can be retried independently. Never fail an already committed import.
         try { LibraryMetadata(db).index(id, dest) }
         catch (e: Exception) { android.util.Log.w("Reader", "Metadata deferred for $id") }
+        runCatching { ReadingHistory.restore(db, id, dest) }
         renderCover(id, dest)
         return Result.Added(id, title)
     }

@@ -2,6 +2,7 @@
 package com.bookedos.reader.data
 
 import android.content.ContentValues
+import androidx.core.database.sqlite.transaction
 import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
@@ -27,7 +28,7 @@ import java.util.concurrent.atomic.AtomicLong
 private const val PLUGIN_BOOKS = "CREATE TABLE IF NOT EXISTS plugin_books (book INTEGER PRIMARY KEY, plugin TEXT NOT NULL, ref TEXT NOT NULL, ends INTEGER NOT NULL DEFAULT 0)"
 private const val CATALOGS = "CREATE TABLE IF NOT EXISTS catalogs (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, url TEXT NOT NULL, user TEXT NOT NULL DEFAULT '', pass TEXT NOT NULL DEFAULT '')"
 
-class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "reader.db", null, 7) {
+class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "reader.db", null, 8) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE books (
@@ -73,6 +74,7 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "reade
         db.execSQL(CATALOGS)
         db.execSQL(PLUGIN_BOOKS)
         LibraryMetadata.create(db)
+        ReadingHistory.create(db)
         db.execSQL("CREATE INDEX bm_book ON bookmarks(book)")
         db.execSQL("CREATE INDEX hl_book ON highlights(book, page)")
     }
@@ -88,6 +90,7 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "reade
         }
         if (oldVersion < 6) db.execSQL(PLUGIN_BOOKS)
         if (oldVersion < 7 && newVersion >= 7) LibraryMetadata.create(db)
+        if (oldVersion < 8 && newVersion >= 8) ReadingHistory.upgrade(db)
     }
 
     // ------------------------------------------------------------------ catalogs (OPDS)
@@ -167,20 +170,21 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "reade
         return now
     }
 
-    fun saveProgress(b: Book) {
-        writableDatabase.update("books", ContentValues().apply {
-            put("opened", b.opened); put("page", b.page); put("page_count", b.pageCount); put("token", b.token); put("anchor", b.anchor)
-            put("progress", b.progress); put("finished", if (b.finished) 1 else 0)
-        }, "id=?", arrayOf(b.id.toString()))
+    fun saveProgress(b: Book, arrived: Boolean = b.pageCount > 1 && b.page == b.pageCount - 1 || b.progress == 1f) {
+        writableDatabase.transaction {
+            val old = book(b.id) ?: return@transaction
+            if (old.opened > b.opened) return@transaction
+            val moved = old.progress != b.progress || old.page != b.page
+            update("books", ContentValues().apply {
+                put("opened", b.opened); put("page", b.page); put("page_count", b.pageCount)
+                put("token", b.token); put("anchor", b.anchor); put("progress", b.progress)
+            }, "id=?", arrayOf(b.id.toString()))
+            ReadingHistory.internal(this, b.id, arrived, moved)
+        }
     }
 
-    /**
-     * The finished mark alone, as Mark as finished or unfinished sets it. Written with the rest of [saveProgress] from a
-     * copy of the record, it could put back a place older than the one saved since (the shelf's copy, read before the
-     * reading screen saved on closing).
-     */
     fun saveFinished(id: Long, finished: Boolean) {
-        writableDatabase.update("books", ContentValues().apply { put("finished", if (finished) 1 else 0) }, "id=?", arrayOf(id.toString()))
+        writableDatabase.transaction { ReadingHistory.decide(this, id, finished) }
     }
 
     fun saveTypography(id: Long, json: String) {

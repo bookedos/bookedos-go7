@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import com.bookedos.reader.data.Db
+import com.bookedos.reader.data.KoProgress
 import com.bookedos.reader.data.Prefs
 import java.io.File
 import java.io.FileNotFoundException
@@ -91,7 +92,7 @@ class ReadingProvider : ContentProvider() {
                 .appendPath(id.toString())
                 // KOReader uses the display name for its local copy. Avoid collisions across app
                 // IDs.
-                .appendPath(ctx.packageName + "-" + file.name)
+                .appendPath(KoProgress(ctx).handoffName(id, file))
                 .build()
     }
 }
@@ -157,6 +158,8 @@ internal object BookOpener {
         val choice = Prefs(a).readerChoice
         if (choice == "BookedReader" || item.source == Source.LIBBY) return internal()
         fun external() {
+            val ko = KoProgress(a)
+            ko.prepare(id)
             for (intent in targets(a, id)) {
                 try {
                     a.startActivity(intent)
@@ -167,6 +170,7 @@ internal object BookOpener {
                 }
                 // Android accepted the directed handoff. KOReader owns its own position.
                 Prefs(a).externalOpen(id, Db.of(a).recordOpen(id))
+                ko.opened(id, requireNotNull(intent.`package`))
                 return
             }
             Design.dialog(a)

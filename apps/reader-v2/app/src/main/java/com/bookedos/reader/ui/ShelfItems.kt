@@ -167,9 +167,7 @@ object ShelfList {
     }
 
     /**
-     * The grid's chip on a cover (2026-09-24: "a little status chip in the bottom right as an overlay on the book
-     * thumbnail ... 24% COMPLETED, UNREAD, etc."): how far a book is read (the finished mark does not stand over a book
-     * being read again), "STARTED" for one opened at its start, else "UNREAD"; a hold's place, or that it has come. A
+     * A completed book keeps its Read ribbon, including during a reread.
      * Libby loan: how far, as Libby's own place was when last read here (Libby's shelf sends no progress, so a loan read
      * only on a phone shows it once opened here, where Libby's reader goes to that place), else "UNREAD" as for a book
      * (2026-09-24: the chip was "not appearing on libby books"; none had been read here since the place was kept).
@@ -180,9 +178,8 @@ object ShelfList {
         is ShelfItem.Book -> {
             val read = ReadingTime.percent(item.book.page, item.book.pageCount, item.book.progress)
             when {
-                read >= 100 -> "FINISHED"
-                read > 0 -> "$read% COMPLETED"
                 item.book.finished -> "FINISHED"
+                read > 0 -> "$read% COMPLETED"
                 item.book.opened > 0 -> "STARTED"
                 else -> "UNREAD"
             }
@@ -207,9 +204,8 @@ object ShelfList {
      */
     fun badge(item: ShelfItem): String? = when (item) {
         is ShelfItem.Book -> {
-            // where the reader is first: a book marked finished and being read again says how far (the list's rule)
             val read = ReadingTime.percent(item.book.page, item.book.pageCount, item.book.progress)
-            when { read > 0 -> "$read%"; item.book.finished -> "Finished"; else -> null }
+            when { item.book.finished -> "Read"; read > 0 -> "$read%"; else -> null }
         }
         is ShelfItem.LibbyLoan -> if (item.read >= 100) "Finished" else if (item.read > 0) "${item.read}%" else null
         is ShelfItem.LibbyHold -> when {

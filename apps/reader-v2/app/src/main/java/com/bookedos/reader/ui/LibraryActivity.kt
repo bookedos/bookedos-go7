@@ -9,6 +9,7 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import com.bookedos.reader.data.Db
+import com.bookedos.reader.data.ReadingHistory
 import com.bookedos.reader.data.Grants
 import com.bookedos.reader.data.Importer
 import com.bookedos.reader.data.Prefs
@@ -124,6 +125,7 @@ class LibraryActivity : Activity() {
         ShelfImports.attach(this) // the shelf in front: an import's result is said here
         libbyNow()
         refresh()
+        library.checkProgress()
         libby?.resumed()
         // the app has just been opened (not a return from one of its own screens): what is done
         // once each time
@@ -307,6 +309,23 @@ class LibraryActivity : Activity() {
      * book added meanwhile may be given (review of the removal).
      */
     private fun remove(b: Db.Book) {
+        val keepHistory = db.readableDatabase.rawQuery(
+            """SELECT 1 FROM books b LEFT JOIN reading_history h ON b.id=h.book
+                WHERE b.id=? AND (b.finished=1 OR h.stars IS NOT NULL)""",
+            arrayOf(b.id.toString()),
+        ).use { it.moveToFirst() }
+        if (!keepHistory) return finishRemoval(b)
+        Thread {
+            val kept = runCatching { ReadingHistory.remember(db, b.id, File(b.path)) }
+            runOnUiThread {
+                if (db.book(b.id)?.path != b.path) return@runOnUiThread
+                if (kept.isFailure) PanelClean.toast(this, "Could not retain history for reimport.")
+                finishRemoval(b)
+            }
+        }.start()
+    }
+
+    private fun finishRemoval(b: Db.Book) {
         prefs.docRemoved(Importer.canonical(Uri.parse(b.uri)).toString(), b.size, null)
         val kept = File(b.path)
         val aside = File(kept.parentFile, Importer.REMOVED_PREFIX + b.id + "-" + System.nanoTime())
@@ -422,7 +441,7 @@ class LibraryActivity : Activity() {
         Design.dialog(this)
             .setTitle(target)
             .setMessage(
-                "${b.title}\n\n$scope\n\nThis also removes local bookmarks, highlights, notes, reviews and category edits."
+                "${b.title}\n\n$scope\n\nThis also removes local bookmarks, highlights, notes, reviews and category edits. Read status and your rating are kept for the same file. You can clear removed book history in Settings."
             )
             .setNeutralButton("Export first") { _, _ -> exportBookData(b) }
             .setNegativeButton("Keep", null)
@@ -515,7 +534,7 @@ class LibraryActivity : Activity() {
                 if (loan != null) "Libby loan…" else null,
                 "Collections…",
                 "Rename…",
-                if (b.finished) "Mark as unfinished" else "Mark as finished",
+                if (b.finished) "Mark as unread" else "Mark as read",
                 "Remove from library",
                 if (
                     item.source == Source.LOCAL &&
@@ -534,14 +553,7 @@ class LibraryActivity : Activity() {
                     "Rename…" -> rename(b)
                     "Delete original file…" -> confirmRemoval(b, true)
                     "Remove from library" -> confirmRemoval(b, false)
-                    // the mark alone: this copy of the book was read with the shelf, and the rest
-                    // of it may be older than the
-                    // place the reading screen has saved since
-                    else -> {
-                        b.finished = !b.finished
-                        db.saveFinished(b.id, b.finished)
-                        refresh()
-                    }
+                    else -> changeReadStatus(b, db) { refresh() }
                 }
             }
             .show()
@@ -1255,4 +1267,17 @@ class BookShape(ctx: android.content.Context) : FrameLayout(ctx) {
             MeasureSpec.makeMeasureSpec(w * 3 / 2, MeasureSpec.EXACTLY),
         )
     }
+}
+
+internal fun Activity.changeReadStatus(b: Db.Book, db: Db, changed: () -> Unit) {
+    fun save(read: Boolean) {
+        db.saveFinished(b.id, read)
+        b.finished = read
+        changed()
+    }
+    if (!b.finished) save(true)
+    else Design.dialog(this).setTitle("Mark as unread?")
+        .setMessage("Remove the Read mark from this book? Both readers will keep their saved places.")
+        .setNegativeButton("Cancel", null)
+        .setPositiveButton("Mark as unread") { _, _ -> save(false) }.show()
 }

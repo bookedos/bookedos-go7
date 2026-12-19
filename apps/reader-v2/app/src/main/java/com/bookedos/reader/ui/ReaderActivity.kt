@@ -1021,7 +1021,7 @@ class ReaderActivity : Activity(), ScreenCleans.CleansItself {
         record.page = here.page; record.pageCount = here.count; record.token = token; record.anchor = here.anchor
         record.progress = if (here.count > 1) here.page / (here.count - 1f) else 1f
         if (arrived) record.finished = true
-        db.saveProgress(record)
+        db.saveProgress(record, arrived)
         // the line on the glass belongs to this page only when the page on the glass is from this layout
         if (seen == engineLayout && token >= 0) saveStatus(token)
     }
@@ -2022,7 +2022,10 @@ class ReaderActivity : Activity(), ScreenCleans.CleansItself {
         c.addView(row("Status Line Options", "", 0, { closeSheet(); openStatusSheet() }))
         c.addView(Design.rowRule(this))
         // the mark alone: the whole record written from this copy could put back an older place than the one saved since
-        c.addView(row(if (record.finished) "Mark as unfinished" else "Mark as finished", "", 0, { record.finished = !record.finished; db.saveFinished(record.id, record.finished); dismissSheet() }))
+        c.addView(row(if (record.finished) "Mark as unread" else "Mark as read", "", 0, {
+            dismissSheet()
+            changeReadStatus(record, db) { }
+        }))
         c.addView(Design.rowRule(this))
         c.addView(row("Settings", "", 0, { closeSheet(); startActivity(Intent(this, SettingsActivity::class.java)) }))
         c.addView(Design.rowRule(this))

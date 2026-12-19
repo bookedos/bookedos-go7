@@ -167,7 +167,8 @@ internal data class Review(
 internal data class LibraryData(
     val metadata: Metadata = Metadata(),
     val categories: Set<String>? = null,
-    val rating: Int = 0,
+    var rating: Int = 0,
+    val history: ReadingHistory = ReadingHistory(),
     val catalogRating: Double? = null,
     val collections: Set<Long> = emptySet(),
 )
@@ -430,8 +431,16 @@ internal class LibraryMetadata(private val db: Db) {
         rows("SELECT book,category FROM library_choice") { d, c ->
             d.copy(categories = (d.categories.orEmpty() + c.getString(1)) - "")
         }
-        rows("SELECT book,stars FROM library_review WHERE source=''") { d, c ->
-            d.copy(rating = c.getInt(1))
+        rows("""SELECT book,stars,ko_fraction,ko_time,internal_time,rereading,reset
+                FROM reading_history WHERE stars IS NOT NULL OR ko_time>0 OR rereading=1 OR reset=1""") { d, c ->
+            d.copy(
+                rating = c.getInt(1),
+                history = ReadingHistory(
+                    if (c.isNull(2)) null else c.getDouble(2),
+                    c.getLong(3) > 0 && c.getLong(3) >= c.getLong(4),
+                    c.getInt(5) == 1, c.getInt(6) == 1, c.getLong(3)
+                )
+            )
         }
         rows("SELECT book,collection FROM collection_books") { d, c ->
             d.copy(collections = d.collections + c.getLong(1))
