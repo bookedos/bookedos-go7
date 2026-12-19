@@ -40,6 +40,14 @@ sh test/run.sh
 image with a checklist of every step. Inputs it does not ship (the base image, the device's own firmware files) are
 named by hash in the script and read from your machine; the build stops if one is missing or differs.
 
+### Reader V2 on LineageOS
+
+To replace the single BookedReader APK in the image, pass both
+`--reader-v2 APK` and `--reader-v2-sha256 DIGEST`. The APK needs the existing
+Reader signing identity. Without these flags the image uses the original APK.
+See [Reader V2](../apps/reader-v2/README.md) for the independent test package,
+upgrade checks and release inputs.
+
 ## Releases
 
 `tools/release/bookedos_release.py` builds signed update bundles and update lists. See its `--help`.

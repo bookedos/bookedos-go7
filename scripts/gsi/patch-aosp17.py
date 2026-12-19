@@ -470,6 +470,7 @@ def _take(flag):
         return v
     return None
 _VERSION_ARG, _BUILD_ARG = _take("--version"), _take("--build")
+_READER_V2, _READER_SHA = _take("--reader-v2"), _take("--reader-v2-sha256")
 # --root-key-pub PEM --keys-json FILE (image 1.0.1, updater 1.4.0, docs/specs/UPDATES.md "Protocol v2"): the update
 # channel's root public key, baked as /system/etc/bookedos/keys/root-1.pem, and the first key list (the root-signed
 # envelope keys-init writes), baked as /system/etc/bookedos/keys.json. A LineageOS --release build needs both and
@@ -1212,6 +1213,9 @@ def main():
     # the no-Google build (docs/LINEAGE-BASE-PROGRESS.md) is the one enrolled in updates; read from the source image so
     # its key and naming checks stop the build before the long copy
     lineage_src = exists(src, LINEAGE_MARK)
+    if _READER_V2 is not None or _READER_SHA is not None:
+        if not lineage_src or not _READER_V2 or not _READER_SHA:
+            sys.exit(BAD + "Reader V2 requires LineageOS, --reader-v2 APK and --reader-v2-sha256 HASH")
     if RELEASE and lineage_src:
         if not _VERSION_ARG or not _BUILD_ARG:
             sys.exit(BAD + "a release names its --version and --build (the identity and the file names come from them)")
@@ -1298,6 +1302,11 @@ def main():
         for _name, _want in CP4A_INPUT_PINS.items():
             if hashlib.sha256(open(f"{CP4A_INPUTS}/{_name}", "rb").read()).hexdigest()[:12] != _want:
                 sys.exit(BAD + f"{CP4A_INPUTS}/{_name} does not match its pin {_want}; rebuild or re-pin deliberately")
+        if _READER_V2:
+            # The original APK above is pinned and supplies the trusted signer, never a second install.
+            from reader_v2 import checked_reader
+            reader_v2 = checked_reader(_READER_V2, _READER_SHA, f"{CP4A_INPUTS}/BookedReader.apk", AAPT2)
+            print(OK + f"Reader V2 verified for the BookedReader slot: {reader_v2}")
         print(OK + f"CP4A inputs: epdbridge and E-Ink Settings from {CP4A_INPUTS}, both match their pins")
     if lineage:
         # No gallery app in this image (LINEAGE_REMOVE_DIRS), so "pick a picture from the gallery" must have an answer of
@@ -1751,6 +1760,8 @@ def main():
     for apk, name in BOOKED_APPS:
         if (pixel_ui or lineage) and name in ("BookedKeyboard", "BookedReader", "BookedNotes"):
             apk = f"{CP4A_INPUTS}/{name}.apk"   # pinned in CP4A_INPUT_PINS
+        if lineage and name == "BookedReader" and _READER_V2:
+            apk = reader_v2
         if lineage and name == "BookedNotes":
             apk = NOTES_APK_LINEAGE             # pinned in NOTES_LINEAGE_PIN: no ML Kit
         put(img, cmds, apk, f"/system/product/app/{name}/{name}.apk", "0100644", "u:object_r:system_file:s0", made)
