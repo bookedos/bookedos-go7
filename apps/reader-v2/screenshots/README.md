@@ -1,6 +1,37 @@
 # Reader V2 screenshots
 
-Go 7 emulator at 1264 × 1680 and 340 dpi, with a fictional library, original cover art and sample reviews. These captures show the app layout. Panel refresh and ghosting require a physical device.
+These Android emulator captures use fictional books, original cover art and sample reviews. Most use the Go 7 layout at 1264 × 1680 and 340 dpi. The narrow layout tests larger text. Panel refresh and ghosting require a physical device.
+
+### Reader 2.1
+
+| About with a four-star personal rating | Table sorted by My rating, highest first |
+| --- | --- |
+| <img src="my-rating.png" width="350" alt="About with a four-star personal rating"> | <img src="rating-order.png" width="350" alt="Table sorted by My rating, highest first"> |
+
+<details>
+<summary>Reading history, KOReader setup and rating states (8)</summary>
+
+| Read stays on the cover during a reread | Separate BookedReader and KOReader positions |
+| --- | --- |
+| <img src="read-covers.png" width="350" alt="Read stays on the cover during a reread"> | <img src="positions.png" width="350" alt="Separate BookedReader and KOReader positions"> |
+
+| Connect the KOReader metadata folder | Connected folder in Library settings |
+| --- | --- |
+| <img src="ko-connect.png" width="350" alt="Connect the KOReader metadata folder"> | <img src="ko-connected.png" width="350" alt="Connected folder in Library settings"> |
+
+| Rereading in KOReader at 30% | About after clearing the rating |
+| --- | --- |
+| <img src="ko-reread.png" width="350" alt="Rereading in KOReader at 30%"> | <img src="rating-clear.png" width="350" alt="About after clearing the rating"> |
+
+| About in dark mode | Larger text on a narrow screen |
+| --- | --- |
+| <img src="dark-rating.png" width="350" alt="About in dark mode"> | <img src="narrow-rating.png" width="350" alt="Larger text on a narrow screen"> |
+
+</details>
+
+### Original Reader V2 walkthrough
+
+These earlier captures show how to browse and organize books. See the 2.1 screens above for the current reading status, ratings and KOReader controls.
 
 | Covers with reading status | Table in the same recent order |
 | --- | --- |
