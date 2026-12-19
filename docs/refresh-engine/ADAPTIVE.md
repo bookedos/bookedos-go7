@@ -40,6 +40,16 @@ have been quiet for 120 ms. Use a GLR16NM partial for the first eligible
 large settle. This schedules no additional clean. Grayscale scrolling
 can trade motion speed for reduced cover residue.
 
+## Go 7 results
+
+In [30 matched touch transitions per mode](adaptive-benchmark/README.md),
+Adaptive submitted the first large request earlier in every pair.
+Four of 12 stock Home swipes produced two full requests. Adaptive
+produced one on each swipe. Opening apps accounts for the tradeoff.
+Adaptive sent a full request on 17 of 18 launches where stock used
+partials. The measurements cover controller requests. Visible completion
+time and residual ink still need a panel recording.
+
 ## Verification
 
 Run `./gradlew test` in `apps/epdsettings`. From the repository root run
