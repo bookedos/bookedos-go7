@@ -33,11 +33,7 @@ internal class LibraryDetails(
         val item = e.item
         val id = (item as? ShelfItem.Book)?.book?.id
         val body = column().apply { setPadding(0, dp(14), 0, dp(16)) }
-        val scroll =
-            InkScroll(a).apply {
-                addView(body)
-                isVerticalScrollBarEnabled = false
-            }
+        val scroll = InkScroll(a, continuous = true).apply { addView(body) }
         val side = dp(if (narrow) 12 else 22)
         val root =
             column().apply {

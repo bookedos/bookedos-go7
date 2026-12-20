@@ -210,6 +210,51 @@ class LibraryScreenTest {
     }
 
     @Test
+    fun aboutTracksTheFingerWithoutPagingOnReleaseAndKeepsPageKeys() {
+        start()
+        db.writableDatabase.execSQL(
+            "UPDATE library_meta SET synopsis=?",
+            arrayOf("An observer records a season of change along the coastline. ".repeat(100)),
+        )
+        info().performClick()
+        waitUntil { text("Reviews") != null && activity.library.pageArea.height > 0 }
+        val scroll = activity.library.pageArea as ScrollView
+        waitUntil { scroll.canScrollVertically(1) }
+        val step = scroll.height / 16
+        val down = android.os.SystemClock.uptimeMillis()
+        fun touch(action: Int, index: Int) {
+            val event = MotionEvent.obtain(
+                down, down + index * 12L, action, scroll.width * 0.45f,
+                scroll.height * 0.82f - index * step, 0,
+            )
+            try {
+                scroll.dispatchTouchEvent(event)
+            } finally {
+                event.recycle()
+            }
+        }
+        touch(MotionEvent.ACTION_DOWN, 0)
+        touch(MotionEvent.ACTION_MOVE, 1)
+        touch(MotionEvent.ACTION_MOVE, 2)
+        val first = scroll.scrollY
+        assertTrue("Content must move before release", first > 0)
+        touch(MotionEvent.ACTION_MOVE, 3)
+        touch(MotionEvent.ACTION_MOVE, 4)
+        val held = scroll.scrollY
+        assertTrue(held > first)
+        touch(MotionEvent.ACTION_UP, 5)
+        assertEquals("Lifting must not snap to the next page", held, scroll.scrollY)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        val from = scroll.scrollY
+        assertTrue("A short swipe must keep context", from < scroll.height * 0.6f)
+        activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_PAGE_DOWN))
+        assertEquals(from + scroll.height - scroll.height / 10, scroll.scrollY)
+        activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_PAGE_UP))
+        assertEquals(from, scroll.scrollY)
+        assertTrue(activity.library.back())
+    }
+
+    @Test
     fun readingAndAboutAreSeparateAndTableStaysTextOnly() {
         start()
         waitUntil { info().height > 0 }
