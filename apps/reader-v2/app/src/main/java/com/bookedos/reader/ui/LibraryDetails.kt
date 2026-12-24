@@ -103,31 +103,15 @@ internal class LibraryDetails(
                                 else -> e.progress
                             }
                         val facts =
-                            listOf(e.seriesLabel, reading, ShelfList.detail(item))
-                                .filter(String::isNotBlank)
+                            listOfNotNull(
+                                e.seriesLabel,
+                                reading,
+                                if (item.source == Source.LOCAL) null else ShelfList.detail(item),
+                            ).filter(String::isNotBlank)
                         addView(
                             label(facts.joinToString("\n"), 16).apply { setLineSpacing(0f, 1.18f) }
                         )
                         if (stale && e.reread) addView(label("Last saved in KOReader", 15))
-                        if (
-                            item is ShelfItem.Book &&
-                                item.source != Source.LIBBY &&
-                                (e.external || e.fromKo || Prefs(a).readerChoice == "KOReader") &&
-                                !ko.authorized
-                        ) {
-                            addView(
-                                button(
-                                    if (ko.connected) "Reconnect KOReader"
-                                    else "Connect KOReader progress"
-                                ) {
-                                    a.startActivity(
-                                        android.content
-                                            .Intent(a, SettingsActivity::class.java)
-                                            .putExtra("koProgress", true)
-                                    )
-                                }
-                            )
-                        }
                         val positions =
                             if (e.koPercent != null && e.internalPercent != null)
                                 "BookedReader · ${e.internalPercent}%\nKOReader · ${e.koPercent}%"
@@ -162,17 +146,22 @@ internal class LibraryDetails(
             }
         )
         if (id != null) body.addView(PersonalStars(a).row(e.data.rating, rate))
-        body.addView(
-            row().apply {
-                addView(
-                    label(e.selected.joinToString(", ").ifEmpty { Categories.REVIEW }).apply {
-                        setTextColor(muted)
-                    },
-                    weight(),
-                )
-                if (id != null) addView(button("Edit category") { categories(id, e) })
-            }
-        )
+        if (e.selected.isNotEmpty() || id != null) {
+            body.addView(
+                row().apply {
+                    if (e.selected.isNotEmpty()) {
+                        addView(
+                            label(e.selected.joinToString(", ")).apply { setTextColor(muted) },
+                            weight(),
+                        )
+                    }
+                    if (id != null) {
+                        val action = if (e.selected.isEmpty()) "Add category" else "Edit category"
+                        addView(button(action) { categories(id, e) })
+                    }
+                }
+            )
+        }
         val panel = column()
         body.addView(panel)
         fun display(data: BookInfo?, loading: Boolean) {
@@ -367,17 +356,12 @@ internal class LibraryDetails(
                     }
                 if (evidence.isNotBlank())
                     addView(label(evidence, 15).apply { setTextColor(muted) })
-                addView(
-                    label(
-                            "Automatic · " +
-                                Categories.assign(e.meta.subjects).joinToString().ifEmpty {
-                                    if (e.meta.subjects.isEmpty()) e.folderRule ?: Categories.REVIEW
-                                    else Categories.REVIEW
-                                },
-                            15,
-                        )
-                        .apply { setPadding(0, dp(8), 0, dp(8)) }
-                )
+                if (e.automaticCategories.isNotEmpty()) {
+                    addView(
+                        label("Automatic · " + e.automaticCategories.joinToString(), 15)
+                            .apply { setPadding(0, dp(8), 0, dp(8)) }
+                    )
+                }
                 names.forEach { category ->
                     addView(
                         CheckBox(a).apply {

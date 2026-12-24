@@ -300,8 +300,8 @@ internal class LibraryMenus(a: LibraryActivity) : LibraryViews(a) {
                         draft = draft.copy(status = if (draft.status == s) "" else s)
                     }
             }
-            heading("Subject")
-            for (s in Categories.names + Categories.REVIEW) {
+            if (cats.isNotEmpty() || draft.category.isNotEmpty()) heading("Subject")
+            for (s in Categories.names) {
                 if (s in cats || s == draft.category)
                     choice(s, s == draft.category, cats[s] ?: 0) {
                         draft = draft.copy(category = if (draft.category == s) "" else s)

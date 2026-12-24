@@ -394,6 +394,31 @@ class LibraryScreenTest {
     }
 
     @Test
+    fun unclassifiedBookHasNoReviewWarningOrSetupPrompt() {
+        Prefs(ctx).readerChoice = "KOReader"
+        start()
+        val id = db.bookByUri("content://fixtures/0")!!.id
+        LibraryMetadata(db).put(id, "EPUB", Metadata(synopsis = "A sample synopsis."))
+        activity.library.refresh(null)
+        waitUntil { activity.library.results.firstOrNull()?.selected?.isEmpty() == true }
+        text("Categories")!!.performClick()
+        val filters = ShadowAlertDialog.getLatestAlertDialog()
+        assertNull(text("Needs review", filters.window!!.decorView))
+        filters.dismiss()
+        info().performClick()
+        waitUntil { text("A sample synopsis.") != null }
+        assertFalse(views().filterIsInstance<TextView>().any {
+            "Local" in it.text.lines() || "Needs review" in it.text || "Connect KOReader" in it.text
+        })
+        text("Add category")!!.performClick()
+        val editor = ShadowAlertDialog.getLatestAlertDialog()
+        assertNull(text("Automatic · Needs review", editor.window!!.decorView))
+        text("History", editor.window!!.decorView)!!.performClick()
+        editor.getButton(-1).performClick()
+        waitUntil { text("Edit category") != null && text("History") != null }
+    }
+
+    @Test
     fun categoriesApplyOnceAndClearKeepsTheQuery() {
         start()
         val input = views().filterIsInstance<EditText>().single()

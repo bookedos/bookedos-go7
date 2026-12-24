@@ -17,10 +17,10 @@ internal class LibraryEntry(
     val key = item.key
     val meta = if (info == null) data.metadata else data.metadata.supplement(Metadata.from(info))
     val format = (item as? ShelfItem.Book)?.book?.format?.uppercase() ?: "Libby"
-    val selected =
-        data.categories
-            ?: if (meta.subjects.isEmpty() && folderRule != null) setOf(folderRule)
+    val automaticCategories: Set<String>
+        get() = if (meta.subjects.isEmpty() && folderRule != null) setOf(folderRule)
             else Categories.assign(meta.subjects)
+    val selected = data.categories ?: automaticCategories
     val categories = Categories.expand(selected)
     private val book: Db.Book? = (item as? ShelfItem.Book)?.book
     val internalPercent: Int? =
@@ -71,7 +71,7 @@ internal class LibraryEntry(
     fun column(key: String) =
         when (key) {
             "series" -> seriesLabel
-            "category" -> selected.firstOrNull() ?: Categories.REVIEW
+            "category" -> selected.firstOrNull().orEmpty()
             "my_rating" -> data.rating.takeIf { it in 1..5 }?.let { "$it / 5" }.orEmpty()
             "rating" -> rating?.let { "$it / 5" }.orEmpty()
             "added" -> fields["added"]?.firstOrNull().orEmpty()
@@ -428,7 +428,8 @@ internal data class Scope(
         fun from(o: org.json.JSONObject) =
             Scope(
                 o.optString("status"),
-                o.optString("category"),
+                // A retired filter must not hide the library after an upgrade.
+                o.optString("category").takeIf { it in Categories.names }.orEmpty(),
                 o.optString("source"),
                 o.optLong("collection", -1),
                 o.optString("author"),

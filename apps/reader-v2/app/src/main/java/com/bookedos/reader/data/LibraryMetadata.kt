@@ -71,7 +71,6 @@ private val marks = Regex("\\p{Mn}+")
 
 /** Exact subject aliases only. Never infer genre from title, synopsis or book text. */
 internal object Categories {
-    const val REVIEW = "Needs review"
     const val VERSION = 3
     private val terms =
         linkedMapOf(
@@ -165,7 +164,7 @@ internal object Categories {
     }
 
     fun expand(names: Set<String>): Set<String> =
-        if (names.isEmpty()) setOf(REVIEW) else names + names.map { it.substringBefore(" / ") }
+        names + names.map { it.substringBefore(" / ") }
 }
 
 internal data class Review(
@@ -345,17 +344,17 @@ internal class LibraryMetadata(private val db: Db) {
 
     private fun stamp(file: File) = "${Categories.VERSION}:${file.length()}:${file.lastModified()}"
 
-    fun index(id: Long, file: File) {
-        if (!file.extension.equals("epub", true) || !file.isFile) return
+    fun index(id: Long, file: File): Boolean {
+        if (!file.extension.equals("epub", true) || !file.isFile) return false
         var flags = ""
         val m =
             try {
                 ZipFile(file).use { zip ->
                     val entries = ZipEntries(zip)
                     val path =
-                        Opf.pathFromContainer(entries.text("META-INF/container.xml") ?: return)
-                            ?: return
-                    val opf = Opf.parse(entries.text(path) ?: return, path)
+                        Opf.pathFromContainer(entries.text("META-INF/container.xml") ?: return false)
+                            ?: return false
+                    val opf = Opf.parse(entries.text(path) ?: return false, path)
                     if (opf.title.isBlank()) flags += ":untitled"
                     if (opf.coverPath?.let(entries::has) != true) {
                         // EPUB 2 sometimes embeds an undeclared cover in the first spine page.
@@ -377,6 +376,7 @@ internal class LibraryMetadata(private val db: Db) {
                 Metadata()
             }
         put(id, "EPUB", m, stamp(file) + flags)
+        return true
     }
 
     /** Each committed stamp is a checkpoint. Do not hold a cursor across package I/O. */
@@ -403,8 +403,9 @@ internal class LibraryMetadata(private val db: Db) {
             for ((id, file, old) in batch) {
                 if (!active()) return
                 after = id
-                if (old?.startsWith(stamp(file) + ":") == true || stamp(file) == old) continue
-                index(id, file)
+                val current = stamp(file)
+                if (old == current || old?.startsWith("$current:") == true) continue
+                if (!index(id, file)) continue
                 if (++pending == 64) {
                     changed()
                     pending = 0

@@ -47,10 +47,6 @@ class SettingsActivity : Activity() {
         frame = FrameLayout(this).apply { setBackgroundColor(Design.PAPER); addView(root) }
         Eink.insetForStatusBar(frame)
         setContentView(frame)
-        if (savedInstanceState == null && intent.getBooleanExtra("koProgress", false)) {
-            expanded.add("Library")
-            progressFolder(KoProgress(this))
-        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) { super.onSaveInstanceState(outState); outState.putStringArray("expanded", expanded.toTypedArray()) }

@@ -18,7 +18,9 @@ There is no in-app switch to the old shelf.
   The library does not index page text. There is no in-book search control.
 - **Categories** uses subjects when available. Set a folder default for missing
   subjects, override an individual book or return it to automatic assignment.
-  Use **×** to clear the filter. **Select** supports batch changes and undo.
+  Books without a category stay in the library. Choose **Add category** in About
+  to assign one. Use **×** to clear the filter. **Select** supports batch changes
+  and undo.
 - **Settings → Library** controls cover tones, ribbons, online details and the
   default reader. KOReader gets a temporary read-only grant for a compatible
   local book. Each reader keeps its own position. Libby loans retain their

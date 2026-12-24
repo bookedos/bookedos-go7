@@ -80,7 +80,7 @@ class LibraryDataTest {
             )
         val id = db.addBook(doc.toString(), "/missing/book.epub", "One", "Author", "epub", 20)
         val prefs = Prefs(ctx)
-        assertEquals(setOf(Categories.REVIEW), snapshot().single().categories)
+        assertTrue(snapshot().single().categories.isEmpty())
         prefs.setFolderCategory("primary:Books/Travel", "Travel")
         assertEquals(setOf("Travel"), snapshot().single().categories)
         store.put(id, "EPUB", Metadata(listOf(Subject("history"))))
@@ -89,6 +89,21 @@ class LibraryDataTest {
         assertEquals(setOf("Comics"), snapshot().single().categories)
         prefs.setFolderCategory("primary:Books/Travel", null)
         assertNull(prefs.folderCategory("primary:Books/Travel"))
+    }
+
+    @Test
+    fun retiredSubjectFilterDoesNotHideUncategorizedBooksOrClearOtherFilters() {
+        val id = add()
+        store.put(id, "EPUB", Metadata(listOf(Subject("Unrecognized heading"))))
+        val row = snapshot().single()
+        val old = Scope(category = "Needs review", author = row.item.author, status = "Unread")
+        val restored = Scope.from(old.json())
+        assertEquals(old.copy(category = ""), restored)
+        assertTrue(restored.matches(row))
+        assertTrue(restored.counts(listOf(row)).second.isEmpty())
+        assertEquals("—", row.column("category"))
+        assertFalse(LibraryQuery("review").parse()(row))
+        assertEquals("Fiction", Scope.from(Scope(category = "Fiction").json()).category)
     }
 
     @Test
@@ -107,9 +122,17 @@ class LibraryDataTest {
         store.index(r.id, file)
         assertEquals(setOf("History"), snapshot().single().categories)
         store.choose(r.id, emptySet())
-        assertEquals(setOf(Categories.REVIEW), snapshot().single().categories)
+        assertTrue(snapshot().single().categories.isEmpty())
         store.choose(r.id, null)
         assertTrue("Science & Nature / Wildlife" in snapshot().single().categories)
+    }
+
+    @Test
+    fun skippedFilesDoNotTriggerAShelfRedraw() {
+        val id = add()
+        store.put(id, "EPUB", Metadata(listOf(Subject("Nature"))))
+        store.backfill({ true }) { fail("No metadata changed") }
+        assertEquals(setOf("Science & Nature"), snapshot().single().categories)
     }
 
     @Test
