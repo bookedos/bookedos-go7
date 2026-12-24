@@ -18,6 +18,7 @@ internal class LibraryDetails(
         e: LibraryEntry,
         bitmap: Bitmap?,
         synopsis: String,
+        synopsisSource: String,
         reviews: List<Review>,
         cached: BookInfo?,
         fetching: Boolean,
@@ -180,8 +181,9 @@ internal class LibraryDetails(
             if (copy.isNotBlank()) {
                 section("Synopsis", panel)
                 panel.addView(paragraph(SynopsisText.format(copy)))
-                if (synopsis.isBlank() && data != null)
-                    panel.addView(label(data.source, 14).apply { setTextColor(muted) })
+                val credit = if (synopsis.isBlank()) data?.source.orEmpty() else synopsisSource
+                if (credit.isNotBlank())
+                    panel.addView(label(credit, 14).apply { setTextColor(muted) })
             }
             section("Reviews", panel)
             val info = e.info

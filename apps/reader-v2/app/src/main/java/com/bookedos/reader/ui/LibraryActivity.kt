@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import com.bookedos.reader.data.BookDetailsJob
 import com.bookedos.reader.data.Db
 import com.bookedos.reader.data.ReadingHistory
 import com.bookedos.reader.data.Grants
@@ -125,6 +126,7 @@ class LibraryActivity : Activity() {
         ShelfImports.attach(this) // the shelf in front: an import's result is said here
         libbyNow()
         refresh()
+        BookDetailsJob.observers.add(catalogChanged)
         library.checkProgress()
         libby?.resumed()
         // the app has just been opened (not a return from one of its own screens): what is done
@@ -160,6 +162,13 @@ class LibraryActivity : Activity() {
      * again (its line).
      */
     private val downloadSeen: () -> Unit = { runOnUiThread { if (!isDestroyed) refresh() } }
+
+    private val catalogChanged: () -> Unit = { library.catalogChanged() }
+
+    override fun onPause() {
+        BookDetailsJob.observers.remove(catalogChanged)
+        super.onPause()
+    }
 
     override fun onDestroy() {
         library.close()
@@ -594,6 +603,7 @@ class LibraryActivity : Activity() {
                         t.text.toString().trim().ifBlank { b.title },
                         a.text.toString().trim(),
                     )
+                    BookDetailsJob.schedule(this)
                     refresh()
                 }
                 .setNegativeButton("Cancel", null),

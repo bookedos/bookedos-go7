@@ -9,6 +9,19 @@ import java.io.File
 import java.text.Normalizer
 import java.util.zip.ZipFile
 
+/** Only Android's external storage provider defines its document IDs as volume and path. */
+internal fun parentFolder(book: Db.Book): String? {
+    val uri = android.net.Uri.parse(book.uri)
+    if (uri.scheme != "content" || uri.authority != "com.android.externalstorage.documents")
+        return null
+    val id =
+        runCatching { android.provider.DocumentsContract.getDocumentId(uri) }.getOrNull()
+            ?: return null
+    return id.substringBeforeLast('/', "").takeIf {
+        it.contains(':') && it.substringAfter(':').isNotBlank()
+    }
+}
+
 data class Subject(val term: String, val scheme: String = "", val code: String = "")
 
 internal data class Metadata(
@@ -59,13 +72,13 @@ private val marks = Regex("\\p{Mn}+")
 /** Exact subject aliases only. Never infer genre from title, synopsis or book text. */
 internal object Categories {
     const val REVIEW = "Needs review"
-    const val VERSION = 2
+    const val VERSION = 3
     private val terms =
         linkedMapOf(
             "Fiction" to
-                "fiction|adventure stories|western stories|literature|novels|roman|romans|literary fiction|historical fiction|historical mystery|classics|novela|ficcion|contes|short stories",
+                "fiction & literature|fiction|adventure stories|western stories|literature|novels|roman|romans|literary fiction|historical fiction|historical mystery|classics|novela|ficcion|contes|short stories",
             "Fiction / Mystery" to
-                "mystery|mysteries|detective fiction|crime fiction|thrillers|policier|thriller|mystery and detective stories|detective and mystery stories|roman policier|misterio",
+                "mysteries & thrillers|mystery|mysteries|detective fiction|crime fiction|thrillers|policier|thriller|mystery and detective stories|detective and mystery stories|roman policier|misterio",
             "Fiction / Fantasy" to
                 "fantasy|fantasy fiction|fantastique|epic fantasy|fantasia|fantasy literature",
             "Fiction / Science fiction" to
@@ -73,23 +86,23 @@ internal object Categories {
             "Fiction / Romance" to
                 "romance|romance fiction|love stories|roman sentimental|novela romantica",
             "Biography & Memoir" to
-                "biography|memoir|memoirs|autobiography|biographie|biografia|biography & autobiography",
+                "biographies & memoirs|biography|memoir|memoirs|autobiography|biographie|biografia|biography & autobiography",
             "History" to
                 "history|histoire|historia|geschichte|world history|ancient history|military history",
             "Science & Nature" to
                 "science|nature|physics|chemistry|biology|astronomy|mathematics|natural history|environment|ecology",
             "Science & Nature / Wildlife" to "wildlife|birds|ornithology|animals|zoology|oiseaux",
             "Technology" to
-                "technology|computers|computer science|programming|programmation|engineering|software|informatique",
+                "computers & internet|technology|computers|computer science|programming|programmation|engineering|software|informatique",
             "Arts & Culture" to
                 "art|arts|architecture|design|photography|music|poetry|poesie|poesia|drama",
-            "Business" to "business|finance|economics|management|business & economics",
+            "Business" to "business & personal finance|business|finance|economics|management|business & economics",
             "Society" to
                 "society|social science|sociology|politics|philosophy|religion|political science|education",
-            "Travel" to "travel|voyages|voyage|guidebooks",
-            "Health" to "health|medicine|fitness|nutrition|psychology|health & fitness",
+            "Travel" to "travel & adventure|travel|voyages|voyage|guidebooks",
+            "Health" to "health, mind & body|health|medicine|fitness|nutrition|psychology|health & fitness",
             "Children & YA" to
-                "young adult|juvenile fiction|juvenile nonfiction|juvenile literature|children's stories|children|children's literature|young adult fiction|jeunesse",
+                "kids|young adult|juvenile fiction|juvenile nonfiction|juvenile literature|children's stories|children|children's literature|young adult fiction|jeunesse",
             "Comics" to "comics|manga|graphic novels|comics & graphic novels|bande dessinee",
             "Reference" to "reference|dictionaries|encyclopedias|language study",
         )
@@ -287,13 +300,19 @@ internal class LibraryMetadata(private val db: Db) {
                 }
             }
 
-    fun synopsis(id: Long) =
+    fun synopsis(id: Long) = description(id).first
+
+    fun description(id: Long) =
         db.readableDatabase
             .rawQuery(
-                "SELECT synopsis FROM library_meta WHERE book=? AND synopsis<>'' ORDER BY source LIMIT 1",
+                "SELECT synopsis,source,stamp FROM library_meta WHERE book=? AND synopsis<>'' ORDER BY source LIMIT 1",
                 arrayOf(id.toString()),
             )
-            .use { if (it.moveToFirst()) it.getString(0) else "" }
+            .use {
+                if (!it.moveToFirst()) "" to ""
+                else it.getString(0) to if (it.getString(1) == "Online")
+                    it.getString(2).substringAfter(':', "") else ""
+            }
 
     fun put(id: Long, source: String, m: Metadata, stamp: String = "") =
         write(id) { w ->
@@ -328,6 +347,7 @@ internal class LibraryMetadata(private val db: Db) {
 
     fun index(id: Long, file: File) {
         if (!file.extension.equals("epub", true) || !file.isFile) return
+        var flags = ""
         val m =
             try {
                 ZipFile(file).use { zip ->
@@ -335,12 +355,28 @@ internal class LibraryMetadata(private val db: Db) {
                     val path =
                         Opf.pathFromContainer(entries.text("META-INF/container.xml") ?: return)
                             ?: return
-                    Opf.parse(entries.text(path) ?: return, path).metadata
+                    val opf = Opf.parse(entries.text(path) ?: return, path)
+                    if (opf.title.isBlank()) flags += ":untitled"
+                    if (opf.coverPath?.let(entries::has) != true) {
+                        // EPUB 2 sometimes embeds an undeclared cover in the first spine page.
+                        val first = opf.spine.firstOrNull()
+                        val image = first?.mediaType?.startsWith("image/") == true ||
+                            first?.let { entries.entry(it.path) }?.let { entry ->
+                                zip.getInputStream(entry).use {
+                                    val buf = ByteArray(16384)
+                                    val n = it.read(buf).coerceAtLeast(0)
+                                    Regex("""<(?:[a-z]+:)?(?:img|image|svg)\b""", RegexOption.IGNORE_CASE)
+                                        .containsMatchIn(String(buf, 0, n))
+                                }
+                            } == true
+                        if (!image) flags += ":page"
+                    }
+                    opf.metadata
                 }
             } catch (_: Exception) {
                 Metadata()
             }
-        put(id, "EPUB", m, stamp(file))
+        put(id, "EPUB", m, stamp(file) + flags)
     }
 
     /** Each committed stamp is a checkpoint. Do not hold a cursor across package I/O. */
@@ -367,7 +403,7 @@ internal class LibraryMetadata(private val db: Db) {
             for ((id, file, old) in batch) {
                 if (!active()) return
                 after = id
-                if (stamp(file) == old) continue
+                if (old?.startsWith(stamp(file) + ":") == true || stamp(file) == old) continue
                 index(id, file)
                 if (++pending == 64) {
                     changed()

@@ -12,6 +12,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import com.bookedos.reader.data.BookDetailsJob
 import com.bookedos.reader.data.Db
 import com.bookedos.reader.data.KoProgress
 import com.bookedos.reader.data.Prefs
@@ -193,8 +194,9 @@ class SettingsActivity : Activity() {
 
         section("Library")
         box!!.addView(Design.switchRow(this, "Online book details", prefs.onlineBookDetails, true,
-            "Opening About looks up reviews and missing descriptions in Apple Books and Open Library. Uses ISBN, then title and author if needed.") {
+            "Fill missing categories, covers and descriptions in the background and show reviews in About. Apple Books and Open Library receive the ISBN, then title and author if needed.") {
             prefs.onlineBookDetails = !prefs.onlineBookDetails
+            BookDetailsJob.schedule(this)
             build()
         })
         box!!.addView(Design.rowRule(this))

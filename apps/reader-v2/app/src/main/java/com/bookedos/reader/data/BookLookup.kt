@@ -11,7 +11,7 @@ import javax.net.ssl.HttpsURLConnection
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Only an About request can reach a catalog. Never serialize a shelf, URI, notes or book text. */
+/** One book per lookup. Never send a shelf, URI, notes or book text. */
 internal data class LookupKey(val isbn: String?, val title: String, val author: String) {
     val canSearch
         get() = title.isNotBlank() && author.isNotBlank()
@@ -19,6 +19,9 @@ internal data class LookupKey(val isbn: String?, val title: String, val author: 
     companion object {
         fun from(ids: List<String>, title: String, author: String): LookupKey? {
             val isbn = ids.mapNotNull(::isbn13).firstOrNull()
+            // An ISBN can itself be the filename-derived title. Never send a raw filename.
+            if (isbn == null && author.isBlank())
+                return isbn13(title)?.let { LookupKey(it, "", "") }
             val key = LookupKey(isbn, title.trim().take(240), author.trim().take(160))
             return key.takeIf { isbn != null || it.canSearch }
         }
@@ -60,6 +63,12 @@ internal data class BookInfo(
     val reviews: List<Review> = emptyList(),
     val unavailable: Boolean = false,
     val ratingSource: String = source,
+    val subjects: List<String> = emptyList(),
+    val artwork: String = "",
+    val author: String = "",
+    val published: String = "",
+    val title: String = "",
+    val enriched: Boolean = false,
 )
 
 /** Bound traffic during rapid About paging, including across activity recreation. */
@@ -154,6 +163,12 @@ internal class BookLookup(
                         obj.getInt("ratings"),
                         reviews,
                         ratingSource = obj.getString("ratingSource"),
+                        subjects = obj.strings("subjects"),
+                        artwork = obj.optString("artwork"),
+                        author = obj.optString("author"),
+                        published = obj.optString("published"),
+                        title = obj.optString("title"),
+                        enriched = obj.optBoolean("enriched"),
                     )
                 Cached(
                     info,
@@ -164,12 +179,18 @@ internal class BookLookup(
             }
             .getOrNull()
 
-    private fun save(key: LookupKey, info: BookInfo) {
+    fun save(key: LookupKey, info: BookInfo) {
         val obj =
             JSONObject()
                 .put("at", now())
                 .put("partial", info.unavailable)
                 .put("ratingSource", info.ratingSource)
+                .put("subjects", JSONArray(info.subjects))
+                .put("artwork", info.artwork)
+                .put("author", info.author)
+                .put("published", info.published)
+                .put("title", info.title)
+                .put("enriched", info.enriched)
                 .put("source", info.source)
                 .put("link", info.link)
                 .put("synopsis", info.synopsis)
@@ -200,6 +221,15 @@ internal class BookLookup(
     }
 
     private fun JSONArray.objects() = (0 until length()).mapNotNull { optJSONObject(it) }
+
+    private fun JSONObject.strings(field: String): List<String> {
+        val array = optJSONArray(field) ?: return emptyList()
+        return (0 until minOf(array.length(), 64))
+            .mapNotNull {
+                (array.opt(it) as? String)?.trim()?.takeIf { value -> value.length in 1..160 }
+            }
+            .distinct()
+    }
 
     private fun enc(text: String) = URLEncoder.encode(text, "UTF-8")
 
@@ -249,6 +279,11 @@ internal class BookLookup(
                 "https://books.apple.com/us/book/id$id",
                 item.optDouble("averageUserRating", 0.0),
                 item.optInt("userRatingCount"),
+                subjects = item.strings("genres").filterNot { it == "Books" },
+                artwork = CatalogCover.apple(item.optString("artworkUrl100")),
+                title = item.optString("trackName").trim().take(240),
+                author = item.optString("artistName").trim().take(160),
+                published = item.optString("releaseDate").take(10),
             )
         if (item.has("userRatingCount") && info.ratings == 0) return info
         return try {
@@ -296,7 +331,7 @@ internal class BookLookup(
         val base = "https://openlibrary.org"
         fun find(q: String, byISBN: Boolean) =
             read(
-                    "$base/search.json?$q&fields=key,title,author_name,ratings_average,ratings_count&limit=5"
+                    "$base/search.json?$q&fields=key,title,author_name,ratings_average,ratings_count,cover_i,subject,first_publish_year&limit=5"
                 )
                 .getJSONArray("docs")
                 .objects()
@@ -316,7 +351,15 @@ internal class BookLookup(
                 else null
         if (item == null) return null
         val url = base + item.getString("key")
-        val desc = read("$url.json").opt("description")
+        val work =
+            try {
+                read("$url.json")
+            } catch (e: InterruptedException) {
+                throw e
+            } catch (_: Exception) {
+                null // The search hit can still supply subjects and a cover.
+            }
+        val desc = work?.opt("description")
         val text =
             when (desc) {
                 is JSONObject -> desc.optString("value")
@@ -329,10 +372,28 @@ internal class BookLookup(
             url,
             item.optDouble("ratings_average", 0.0),
             item.optInt("ratings_count"),
+            unavailable = work == null,
+            subjects =
+                (work?.strings("subjects").orEmpty() + item.strings("subject")).distinct().take(64),
+            artwork =
+                (item.optLong("cover_i").takeIf { it > 0 }
+                        ?: work?.optJSONArray("covers")?.optLong(0)?.takeIf { it > 0 })
+                    ?.let { "https://covers.openlibrary.org/b/id/$it-M.jpg?default=false" }
+                    .orEmpty(),
+            title = item.optString("title").trim().take(240),
+            author = item.strings("author_name").firstOrNull().orEmpty(),
+            published =
+                item.optInt("first_publish_year").takeIf { it in 1..9999 }?.toString().orEmpty(),
         )
     }
 
-    fun fetch(key: LookupKey, needsSynopsis: Boolean, active: () -> Boolean): BookInfo {
+    fun fetch(
+        key: LookupKey,
+        needsSynopsis: Boolean,
+        needsSubjects: Boolean = false,
+        needsCover: Boolean = false,
+        active: () -> Boolean,
+    ): BookInfo {
         var failed = false
         fun attempt(action: () -> BookInfo?): BookInfo? {
             if (!active()) throw InterruptedException()
@@ -350,25 +411,47 @@ internal class BookLookup(
             return read(url)
         }
         val apple = attempt { apple(key, ::request) }
+        val missingSubjects =
+            needsSubjects &&
+                Categories.assign(apple?.subjects.orEmpty().map { Subject(it) }).isEmpty()
         val other =
-            if (apple == null || (needsSynopsis && apple.synopsis.isBlank()))
+            if (
+                apple == null ||
+                    (needsSynopsis && apple.synopsis.isBlank()) ||
+                    missingSubjects ||
+                    (needsCover && apple.artwork.isEmpty())
+            )
                 attempt { openLibrary(key, ::request) }
             else null
+        val primary = apple ?: other ?: BookInfo()
+        val description =
+            if (primary.synopsis.isBlank() && other?.synopsis?.isNotBlank() == true) other
+            else primary
         val info =
-            when {
-                apple == null -> other ?: BookInfo()
-                other != null && other.synopsis.isNotBlank() ->
-                    apple.copy(synopsis = other.synopsis, source = other.source, link = other.link)
-                else -> apple
-            }
+            primary.copy(
+                synopsis = description.synopsis,
+                source = description.source,
+                link = description.link,
+                subjects = (primary.subjects + other?.subjects.orEmpty()).distinct().take(64),
+                artwork = primary.artwork.ifBlank { other?.artwork.orEmpty() },
+                author = primary.author.ifBlank { other?.author.orEmpty() },
+                published = primary.published.ifBlank { other?.published.orEmpty() },
+                unavailable = primary.unavailable || other?.unavailable == true,
+                enriched = needsSubjects || needsCover,
+            )
         if (!active()) throw InterruptedException()
         if (failed || info.unavailable) {
             val old = cached(key)?.info
-            if (old != null && (info.reviews.isEmpty() || info.source.isEmpty()))
-                return old.copy(unavailable = true)
-            // Preserve useful partial results offline but allow a retry soon.
-            if (info.source.isNotEmpty()) runCatching { save(key, info.copy(unavailable = true)) }
-            return info.copy(unavailable = true)
+            if (old != null && info.source.isEmpty()) return old.copy(unavailable = true)
+            // A failed review feed must not discard a newly found cover or synopsis.
+            val partial =
+                info.copy(
+                    unavailable = true,
+                    reviews = info.reviews.ifEmpty { old?.reviews.orEmpty() },
+                    synopsis = info.synopsis.ifBlank { old?.synopsis.orEmpty() },
+                )
+            if (partial.source.isNotEmpty()) runCatching { save(key, partial) }
+            return partial
         }
         runCatching { save(key, info) }
         return info

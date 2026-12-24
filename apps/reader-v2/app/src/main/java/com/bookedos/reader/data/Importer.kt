@@ -36,6 +36,8 @@ class Importer(private val context: Context, private val db: Db) {
     }
 
     fun coverFile(id: Long) = File(coversDir, "$id.png")
+    internal fun onlineCover(id: Long) = File(coversDir, "$id.online.jpg")
+    internal fun displayCover(id: Long) = onlineCover(id).takeIf { it.isFile } ?: coverFile(id)
 
     /**
      * One document from the picker or a folder. Picked, and then met again in a folder (or in two folders, one inside
@@ -180,6 +182,7 @@ class Importer(private val context: Context, private val db: Db) {
         catch (e: Exception) { android.util.Log.w("Reader", "Metadata deferred for $id") }
         runCatching { ReadingHistory.restore(db, id, dest) }
         renderCover(id, dest)
+        if (!uri.startsWith("libby:") && Prefs(context).onlineBookDetails) BookDetailsJob.schedule(context)
         return Result.Added(id, title)
     }
 
@@ -365,7 +368,7 @@ class Importer(private val context: Context, private val db: Db) {
 
     fun delete(book: Db.Book) {
         if (book.format == "txt") originals.edit().remove(book.id.toString()).apply()
-        File(book.path).delete(); coverFile(book.id).delete(); db.deleteBook(book.id)
+        File(book.path).delete(); coverFile(book.id).delete(); db.deleteBook(book.id); onlineCover(book.id).delete()
     }
 
     companion object {

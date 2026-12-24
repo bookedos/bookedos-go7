@@ -7,19 +7,6 @@ import com.bookedos.reader.plugin.libby.*
 import java.time.Instant
 import java.time.ZoneId
 
-/** Only Android's external storage provider defines its document IDs as volume and path. */
-internal fun parentFolder(book: Db.Book): String? {
-    val uri = android.net.Uri.parse(book.uri)
-    if (uri.scheme != "content" || uri.authority != "com.android.externalstorage.documents")
-        return null
-    val id =
-        runCatching { android.provider.DocumentsContract.getDocumentId(uri) }.getOrNull()
-            ?: return null
-    return id.substringBeforeLast('/', "").takeIf {
-        it.contains(':') && it.substringAfter(':').isNotBlank()
-    }
-}
-
 internal class LibraryEntry(
     val item: ShelfItem,
     val data: LibraryData,

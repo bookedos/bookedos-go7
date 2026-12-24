@@ -63,12 +63,22 @@ page locations, highlights or notes.
 
 ### Online details
 
-Online book details are off by default. With the option enabled, opening About
-can query [Apple Books](https://books.apple.com/) and
+Turn on **Settings → Library → Online book details** to fill gaps in new imports
+and existing books. New installations start with this option off. Android waits
+for a network connection and processes books in small batches, newest first.
+You can leave Reader while it works. Turning the option off stops future lookups.
+
+Reader checks [Apple Books](https://books.apple.com/) and
 [Open Library](https://openlibrary.org/) over HTTPS using ISBN first, then
-title and author if needed. The app caches results locally. Availability varies
-by edition and provider. The lookup sends no book files, annotations or reading
-history. Embedded descriptions can display basic formatting offline.
+title and author if needed. Books without either identifier stay local. The
+background job skips Libby loans. No book files, notes or reading history are sent.
+
+When available, matching records supply categories, a synopsis, cover, missing
+author, publication date and catalog rating. Reviews are cached for About.
+Your categories, personal ratings and embedded details take precedence. A catalog
+cover can stand in for a text-only first page. The original file stays intact.
+Catalog descriptions retain basic formatting offline. If a match is missing,
+check the title and author under **Rename**.
 
 ## Build and test
 

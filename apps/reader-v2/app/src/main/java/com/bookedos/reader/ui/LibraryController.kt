@@ -415,6 +415,11 @@ internal class LibraryController(
     private val ko = KoProgress(a)
     private val retrySave = Runnable { syncProgress(false) }
 
+    // Do not rebuild an open About view, which would discard the current scroll position.
+    fun catalogChanged() {
+        if (history.isEmpty()) refresh(shelf) else ratingsChanged = true
+    }
+
     fun checkProgress() {
         if (!ko.connected) return
         syncProgress(true)
@@ -451,6 +456,7 @@ internal class LibraryController(
                                         metadata.backfill({ !closed }) {
                                             a.runOnUiThread { refresh(shelf) }
                                         }
+                                        if (!closed) BookDetailsJob.schedule(a.applicationContext)
                                     } catch (_: Exception) {
                                         errorMessage(
                                             "Indexing paused. Reopen the library to retry."
@@ -1023,7 +1029,7 @@ internal class LibraryController(
     private fun bitmap(e: LibraryEntry, width: Int): Bitmap? {
         val file =
             when (val item = e.item) {
-                is ShelfItem.Book -> importer.coverFile(item.book.id)
+                is ShelfItem.Book -> importer.displayCover(item.book.id)
                 is ShelfItem.LibbyLoan -> Covers(a).file(item.loan.info.id)
                 is ShelfItem.LibbyHold -> Covers(a).file(item.hold.info.id)
             }
@@ -1069,7 +1075,8 @@ internal class LibraryController(
         drawing =
             art.submit {
                 val id = (e.item as? ShelfItem.Book)?.book?.id
-                val text = id?.let(metadata::synopsis).orEmpty().ifBlank { e.meta.synopsis }
+                val description = id?.let(metadata::description)
+                val text = description?.first.orEmpty().ifBlank { e.meta.synopsis }
                 val reviews = id?.let(metadata::reviews).orEmpty()
                 val key =
                     if (prefs.onlineBookDetails)
@@ -1096,6 +1103,7 @@ internal class LibraryController(
                             e,
                             bmp,
                             text,
+                            description?.second.orEmpty(),
                             reviews,
                             cached?.info,
                             key != null && cached == null,

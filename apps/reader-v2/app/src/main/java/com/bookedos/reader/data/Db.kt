@@ -29,6 +29,7 @@ private const val PLUGIN_BOOKS = "CREATE TABLE IF NOT EXISTS plugin_books (book 
 private const val CATALOGS = "CREATE TABLE IF NOT EXISTS catalogs (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, url TEXT NOT NULL, user TEXT NOT NULL DEFAULT '', pass TEXT NOT NULL DEFAULT '')"
 
 class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "reader.db", null, 8) {
+    private val app = context.applicationContext
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE books (
@@ -196,7 +197,16 @@ class Db(context: Context) : SQLiteOpenHelper(context.applicationContext, "reade
     }
 
     fun rename(id: Long, title: String, author: String) {
-        writableDatabase.update("books", ContentValues().apply { put("title", title); put("author", author) }, "id=?", arrayOf(id.toString()))
+        writableDatabase.transaction(exclusive = false) {
+            val old = book(id) ?: return@transaction
+            if (old.title == title && old.author == author) return@transaction
+            val args = arrayOf(id.toString())
+            update("books", ContentValues().apply { put("title", title); put("author", author) }, "id=?", args)
+            delete("library_meta", "book=? AND source='Online'", args)
+            delete("library_term", "book=? AND source IN ('Online','Catalog')", args)
+            execSQL("UPDATE library_meta SET stamp=replace(stamp,':untitled','') WHERE book=? AND source='EPUB'", args)
+            Importer(app, this@Db).onlineCover(id).delete()
+        }
     }
 
     fun deleteBook(id: Long) {
