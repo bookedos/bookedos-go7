@@ -2,6 +2,12 @@
 
 These Android emulator captures use fictional books, original cover art and sample reviews. Most use the Go 7 layout at 1264 × 1680 and 340 dpi. The narrow layout tests larger text. Panel refresh and ghosting require a physical device.
 
+### Reader 2.2
+
+| Synopsis and sample review | Background details and KOReader settings |
+| --- | --- |
+| <img src="about-22.png" width="350" alt="About with a formatted synopsis and sample review"> | <img src="library-22.png" width="350" alt="Library settings for background details and KOReader progress"> |
+
 ### Reader 2.1
 
 | About with a four-star personal rating | Table sorted by My rating, highest first |
