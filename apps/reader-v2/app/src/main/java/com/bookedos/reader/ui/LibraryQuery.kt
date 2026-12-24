@@ -13,6 +13,7 @@ internal class LibraryEntry(
     val info: TitleInfo? = null,
     val folderRule: String? = null,
     val external: Boolean = false,
+    private val initialImport: Boolean = false,
 ) {
     val key = item.key
     val meta = if (info == null) data.metadata else data.metadata.supplement(Metadata.from(info))
@@ -84,7 +85,8 @@ internal class LibraryEntry(
             status == "Finished" -> "Read"
             progress.endsWith("%") -> progress
             status == "Reading" -> if (external) "Opened" else "Started"
-            status == "Unread" && item.added > 0 && now - item.added in 0L until 7L * 86_400_000L ->
+            status == "Unread" && !initialImport && item.added > 0 &&
+                now - item.added in 0L until 7L * 86_400_000L ->
                 "New"
             else -> null
         }
@@ -160,6 +162,7 @@ internal class LibraryRepository(private val ctx: Context, private val db: Db) {
             )
         val details = LibraryMetadata(db).snapshot()
         val prefs = Prefs(ctx)
+        val initialThrough = prefs.initialShelf(books)
         return (all + shelf?.holds.orEmpty().map { ShelfItem.LibbyHold(it) }).map { item ->
             when (item) {
                 is ShelfItem.Book ->
@@ -171,6 +174,7 @@ internal class LibraryRepository(private val ctx: Context, private val db: Db) {
                             parentFolder(item.book)?.let(prefs::folderCategory)
                         else null,
                         prefs.openedExternally(item.book),
+                        initialImport = item.book.id <= initialThrough,
                     )
                 is ShelfItem.LibbyLoan -> LibraryEntry(item, LibraryData(), item.loan.info)
                 is ShelfItem.LibbyHold -> LibraryEntry(item, LibraryData(), item.hold.info)

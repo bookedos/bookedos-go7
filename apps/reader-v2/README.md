@@ -11,7 +11,9 @@ There is no in-app switch to the old shelf.
 
 - **Recent** puts newly added and newly opened books first. Tap a tile or row to
   read. Its separate **About** button shows book information, synopsis, reviews
-  and related books. The cover ribbon can show New, reading progress or Read.
+  and related books. The first import into an empty library skips **New**.
+  Later additions show **New** until opened or for seven days. Progress and
+  **Read** ribbons apply to both groups.
 - Switch between **Covers** and **Table**. Choose columns, sort by a header or
   use the sort menu. Tap the page counter to jump.
 - Search metadata with **Fields** or type a query such as `author:"Iris Bell"`.

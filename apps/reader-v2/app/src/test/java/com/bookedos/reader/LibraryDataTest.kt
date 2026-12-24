@@ -44,7 +44,7 @@ class LibraryDataTest {
 
     private fun snapshot() = LibraryRepository(ctx, db).load(null)
 
-    private fun epub(name: String) =
+    private fun epub(name: String, title: String = "Tides") =
         File(ctx.filesDir, name).also { f ->
             ZipOutputStream(f.outputStream()).use { zip ->
                 fun entry(path: String, body: String) {
@@ -59,7 +59,7 @@ class LibraryDataTest {
                 entry(
                     "OEBPS/book.opf",
                     """<package xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata>
-                <dc:title>Tides</dc:title><dc:creator>Íris Bell</dc:creator><dc:creator>Pat Hall</dc:creator>
+                <dc:title>$title</dc:title><dc:creator>Íris Bell</dc:creator><dc:creator>Pat Hall</dc:creator>
                 <dc:subject>Birds</dc:subject><dc:subject>Ornithology</dc:subject>
                 <dc:description>Secret coastline</dc:description><dc:language>fr</dc:language>
                 <meta name="calibre:series" content="Harbour"/><meta name="calibre:series_index" content="2.5"/>
@@ -204,6 +204,34 @@ class LibraryDataTest {
         stamp(middle, 400, 0)
         checkBoth(fresh, middle, old)
         assertEquals("-recent", LibraryQuery.promote(listOf("title"), "recent").first())
+    }
+
+    @Test
+    fun firstBatchSkipsNewButKeepsReadingBadgesAndLaterImports() {
+        val batch = Importer(ctx, db)
+        fun bringIn(importer: Importer, number: Int): Long {
+            val file = epub("batch-$number.epub", "Tides $number")
+            return (importer.importFile(file) as Importer.Result.Added).id
+        }
+        val a = bringIn(batch, 1)
+        val b = bringIn(batch, 2)
+        val c = bringIn(Importer(ctx, db), 3)
+        fun ribbons() = snapshot().associate { it.item.localId to it.ribbon(System.currentTimeMillis()) }
+        assertEquals(mapOf(a to null, b to null, c to "New"), ribbons())
+        assertEquals(b, Prefs(ctx).initialImportThrough)
+        db.book(a)!!.apply {
+            pageCount = 101
+            page = 37
+            opened = System.currentTimeMillis()
+            db.saveProgress(this)
+        }
+        db.saveFinished(b, true)
+        assertEquals(mapOf(a to "37%", b to "Read", c to "New"), ribbons())
+        db.deleteBook(a)
+        db.deleteBook(b)
+        db.deleteBook(c)
+        val d = bringIn(Importer(ctx, db), 4)
+        assertNull(ribbons()[d])
     }
 
     @Test

@@ -46,8 +46,8 @@ android {
         manifestPlaceholders["readerLabel"] = "@string/app_name"
         minSdk = 30
         targetSdk = 36
-        versionCode = 8
-        versionName = "2.2.0"
+        versionCode = 9
+        versionName = "2.2.1"
         // one device, one ABI: nothing native ships today, and a library that brings native code will not add the other three
         ndk { abiFilters += "arm64-v8a" }
     }

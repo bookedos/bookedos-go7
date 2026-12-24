@@ -25,6 +25,12 @@ import java.nio.charset.Charset
  */
 class Importer(private val context: Context, private val db: Db) {
 
+    // One importer per picker selection, folder scan, inbox sweep or catalog download.
+    // Resolve on the worker at the first successful parse, never when a queued job is created.
+    private val startsEmpty by lazy {
+        db.readableDatabase.rawQuery("SELECT 1 FROM books LIMIT 1", null).use { !it.moveToFirst() }
+    }
+
     private val booksDir = File(context.filesDir, "books").also { it.mkdirs() }
     private val coversDir = File(context.filesDir, "covers").also { it.mkdirs() }
 
@@ -171,8 +177,11 @@ class Importer(private val context: Context, private val db: Db) {
             author = book.author
             pageCount = if (book.isReflowable) 0 else book.pageCount
         } finally { book.close() }
+        val initial = startsEmpty
         val id = db.addBook(uri, tmp.absolutePath, title, author, ext, size)
         if (id < 0) { tmp.delete(); return db.bookByUri(uri)?.let { Result.Exists(it.id) } ?: Result.Failed(name, "database refused it") }
+        val prefs = Prefs(context)
+        if (initial) prefs.initialImportThrough = id
         val dest = File(booksDir, "$id.${tmp.extension}")
         if (!tmp.renameTo(dest)) { tmp.copyTo(dest, overwrite = true); tmp.delete() }
         db.writableDatabase.execSQL("UPDATE books SET path=?, page_count=? WHERE id=?", arrayOf(dest.absolutePath, pageCount, id))
@@ -182,7 +191,7 @@ class Importer(private val context: Context, private val db: Db) {
         catch (e: Exception) { android.util.Log.w("Reader", "Metadata deferred for $id") }
         runCatching { ReadingHistory.restore(db, id, dest) }
         renderCover(id, dest)
-        if (!uri.startsWith("libby:") && Prefs(context).onlineBookDetails) BookDetailsJob.schedule(context)
+        if (!uri.startsWith("libby:") && prefs.onlineBookDetails) BookDetailsJob.schedule(context)
         return Result.Added(id, title)
     }
 

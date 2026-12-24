@@ -30,7 +30,6 @@ import java.io.File
 class CatalogActivity : Activity() {
 
     private lateinit var db: Db
-    private lateinit var importer: Importer
     private lateinit var root: LinearLayout
     private lateinit var head: LinearLayout
     private lateinit var body: LinearLayout
@@ -64,7 +63,7 @@ class CatalogActivity : Activity() {
         super.onCreate(savedInstanceState)
         builtDark = Prefs(this).darkMode
         Design.setDark(builtDark)
-        db = Db.of(this); importer = Importer(this, db)
+        db = Db.of(this)
         root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Design.PAPER) }
         Eink.insetForStatusBar(root)
         head = LinearLayout(this); root.addView(head); root.addView(Design.hairline(this))
@@ -461,7 +460,7 @@ class CatalogActivity : Activity() {
                     if (now - shownAt >= PROGRESS_MS) { shownAt = now; runOnUiThread { if (!gone() && downloading.contains(link.href)) { status.text = "Downloading ${e.title}… ${done / 1024} KB" + (if (total > 0) " of ${total / 1024} KB" else ""); changedPart() } } }
                 }
                 // moved into the library, not copied: the bytes are written once
-                importer.importFile(tmp, displayName = name, sourceUri = link.href, move = true).also { r ->
+                Importer(applicationContext, db).importFile(tmp, displayName = name, sourceUri = link.href, move = true).also { r ->
                     if (r is Importer.Result.Added) try {
                         com.bookedos.reader.data.LibraryMetadata(db).put(r.id, "OPDS",
                             com.bookedos.reader.data.Metadata(subjects=e.subjects, synopsis=e.description))

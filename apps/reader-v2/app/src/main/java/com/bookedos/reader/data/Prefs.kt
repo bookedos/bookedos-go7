@@ -37,6 +37,20 @@ class Prefs(context: Context) {
     private val upgradingTrial
         get() = app.packageName == "com.bookedos.reader.librarytrial" && p.contains("experimentalState")
 
+    // IDs increase monotonically. Keep the ribbon cutoff separate from dates and reading state.
+    internal var initialImportThrough: Long
+        get() = p.getLong("initialImportThrough", -1L)
+        set(value) = p.edit().putLong("initialImportThrough", value).apply()
+
+    /** Older Trial installs predate batch tracking. Treat their existing shelf as the starting set. */
+    internal fun initialShelf(books: List<Db.Book>): Long {
+        val saved = initialImportThrough
+        if (saved >= 0 || !upgradingTrial) return saved
+        val last = books.maxOfOrNull { it.id } ?: 0L
+        initialImportThrough = last
+        return last
+    }
+
     var onlineBookDetails: Boolean
         get() = p.getBoolean("onlineBookDetails", upgradingTrial)
         set(value) = p.edit().putBoolean("onlineBookDetails", value).apply()
