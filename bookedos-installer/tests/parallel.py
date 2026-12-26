@@ -17,6 +17,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 GROUP = 4
+# these start the whole installer, which lets only one copy run at a time: one process, one after another
+TOGETHER = ("test_installer", "test_selfupdate")
 
 
 def ids(suite):
@@ -52,8 +54,9 @@ def main():
     tests, began = listed(args), time.time()
     if not tests:
         sys.exit("no tests found")
-    groups, last = [], None
-    for t in tests:                         # a group never mixes two classes
+    together = [t for t in tests if t.split(".")[0] in TOGETHER]
+    groups, last = ([together] if together else []), None
+    for t in (t for t in tests if t.split(".")[0] not in TOGETHER):      # a group never mixes two classes
         owner = t.rsplit(".", 1)[0]
         if owner != last or len(groups[-1]) >= GROUP:
             groups.append([])
