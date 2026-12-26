@@ -20,14 +20,14 @@ dark_every=1
 dark_ring=2
 dark_push=0
 dark_clean_ring=4
-dark_clean_req=7
+dark_clean_req=8
 dark_clean_whole=1
 dark_settle_push=0
 # 2026-11-14, the official image: the engine keys tuned on the device since 10-07 (dark notes, dark system pages,
 # typing, flings, the pen-up settle), copied from the Go 7's own override so a fresh flash behaves as it does. send_trace
 # (a diagnostic log) is left out.
 dark_sys=1
-dark_greys=2
+dark_greys=1
 light_clean=2
 ink_settle_s=1.0
 ink_hover_s=0.5

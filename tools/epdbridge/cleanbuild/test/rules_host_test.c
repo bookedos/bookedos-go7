@@ -388,6 +388,12 @@ int main(void) {
         CHECK("picked for now: waits under our panel, the shade or the lock screen", stock_temp_holds(0, 1, REGAL, HD));
         CHECK("picked for now: another app in front ends it", !stock_temp_holds(0, 0, REGAL, REGAL)); }
     }
+    /* light_on_dark: the light cleans under Dark theme */
+    CHECK("light_on_dark: by day the light cleans always run", light_theme_pure(0, 0, 0, 1, 1) && light_theme_pure(0, 1, 1, 0, 0));
+    CHECK("light_on_dark: Dark theme, key off: no light cleans, as before", !light_theme_pure(1, 0, 1, 0, 0));
+    CHECK("light_on_dark: Dark theme, key on, a light page of a third-party app: the light cleans run", light_theme_pure(1, 1, 1, 0, 0));
+    CHECK("light_on_dark: Dark theme, key on, a dark page: the dark cleans keep it", !light_theme_pure(1, 1, 1, 0, 1) && !light_theme_pure(1, 1, 1, 1, 0));
+    CHECK("light_on_dark: Dark theme, key on, a system screen: unchanged, no light cleans", !light_theme_pure(1, 1, 0, 0, 0));
     printf("%d cases, %d failed\n", cases, fails);
     return fails ? 1 : 0;
 }
