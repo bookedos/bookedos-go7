@@ -9,6 +9,18 @@ import org.junit.Test
 
 class ConfigTest {
     @Test
+    fun adaptiveModeKeepsTheSavedProfile() {
+        val original = "refresh_profile=experimental\nstock_other=regal\nstock_app=com.android.launcher3:auto\n# keep\n"
+        val before = Config.parse(original)
+        val on = before.copy(adaptiveMode = true)
+        val enabled = Config.replaceStockLines(original, on)
+        assertEquals(on, Config.parse(enabled))
+        assertTrue(Config.parse(on.serialize()).adaptiveMode)
+        assertTrue(Config.parse(Config.keepStockLines(enabled, before.serialize())).adaptiveMode)
+        assertEquals(before, Config.parse(Config.replaceStockLines(enabled, before)))
+        assertFalse(Config.parse("adaptive_mode=yes\n").adaptiveMode)
+    }
+    @Test
     fun roundTrip() {
         val c = Config(mode = Mode.FAST, settleMs = 250, fullEvery = 7, warm = 12, cold = 20,
             apps = listOf(AppMode("com.android.chrome", Mode.A2), AppMode("com.google.android.apps.books", Mode.REGAL)))

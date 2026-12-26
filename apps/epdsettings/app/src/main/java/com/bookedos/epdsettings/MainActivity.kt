@@ -422,7 +422,12 @@ private fun HomePage(activity: ComponentActivity, config: Config, scope: String,
     if (scope in OWNED_APPS) { Section("Display & controls"); OwnedNotice(); return }
     Section("Display & controls")
     NavRow("Appearance", styleTitle(config.presetOf[scope] ?: "Custom", builtIn = true)) { open("appearance") }
-    NavRow("Refresh", if (refreshExperimental(config, state)) RefreshStyle.title(config, scope) else stockTitle(activity, config, scope)) { open("refresh") }
+    val refreshTitle = when {
+        scope == "*" && config.adaptiveMode && state["adaptive_mode_supported"] == "1" -> "Adaptive"
+        refreshExperimental(config, state) -> RefreshStyle.title(config, scope)
+        else -> stockTitle(activity, config, scope)
+    }
+    NavRow("Refresh", refreshTitle) { open("refresh") }
     NavRow("Buttons", ButtonSets.current(config, scope)?.title ?: "Custom") { open("buttons") }
     NavRow("Scrolling", "${sc.scrollPct}%") { open("scroll") }
     if (scope != "*") return
@@ -518,6 +523,15 @@ private fun RefreshPage(activity: ComponentActivity, config: Config, scope: Stri
                         updateStock: ((Config) -> Config) -> Boolean, open: (String) -> Unit) {
     if (scope in OWNED_APPS) { OwnedNotice(); return }
     val experimental = refreshExperimental(config, state)
+    if (scope == "*" && state["adaptive_mode_supported"] == "1") {
+        Section("Refresh mode")
+        SwitchRow(config.adaptiveMode, "Adaptive") { on -> updateStock { it.copy(adaptiveMode = on) } }
+        Text("Use one quick flash when switching apps or going Home. Adjust grayscale while scrolling to reduce ghosting. Turn off Adaptive to restore your saved profile.", fontSize = 16.sp)
+        if (config.adaptiveMode) {
+            ActionBox("Clean screen", modifier = Modifier.padding(top = 12.dp)) { Store.touchRefresh(activity) }
+            return
+        }
+    }
     if (!experimental) StockRefresh(activity, config, scope, updateStock) else ExperimentalRefresh(activity, config, scope, update, open)
     Spacer(Modifier.height(8.dp))
     if (state["profile_forced"] == "1") ValueRow("Experimental refreshes", if (experimental) "On" else "Off")
