@@ -57,11 +57,15 @@ BOOKEDOS_BUILD=$(sed -n 's/.*"build": *\([0-9][0-9]*\).*/\1/p' /system/etc/booke
 #    unpack can succeed. Without it Play services' sign-in web page has no WebView and setup loops.
 #  - qemu.hw.mainkeys=0: config_showNavigationBar resolves false on this framework, so this is the
 #    only thing that gives 3-button navigation a bar.
-#  - ro.product.model="Boox Go 7": About > Model, set after the Pixel profile above so the
-#    fingerprint, brand, device and name that Play certification reads stay Pixel 6.
+#  - ro.product.model: About > Model, the Boox model the stock vendor partition names (the Go Color 7 Gen II runs
+#    the same image), set after the Pixel profile above so the fingerprint, brand, device and name that Play
+#    certification reads stay Pixel 6.
 $RP -n ro.dalvik.vm.isa.arm arm
 $RP -n qemu.hw.mainkeys 0
-$RP -n ro.product.model "Boox Go 7"
+case "$(getprop ro.product.vendor.model)" in
+  GoColor7_2) $RP -n ro.product.model "Boox Go Color 7 Gen II" ;;
+  *) $RP -n ro.product.model "Boox Go 7" ;;
+esac
 
 # boot state as a locked, verified production device (the live LineageOS values, 2026-09-11). Only for Google Play's
 # checks: the no-Google build (marker /system/etc/booxos/no-google, written by its recipe) reports the real boot state.
