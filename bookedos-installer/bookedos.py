@@ -59,7 +59,7 @@ if __name__ == "__main__":
     # wholedisk.py imports this module as "bookedos": one module, so its errors are this file's errors
     sys.modules.setdefault("bookedos", sys.modules[__name__])
 
-VERSION = "3.22"
+VERSION = "3.23"
 HERE = Path(__file__).resolve().parent
 # The kit a person downloads shows only the starters, README.md, backups and logs at its top; this file, the tests and
 # the payload sit in its installer-files folder. What the person keeps (backups, logs, the fetched loader, resume
@@ -96,6 +96,41 @@ PLATFORM_TOOLS = {
     "darwin": "https://dl.google.com/android/repository/platform-tools-latest-darwin.zip",
     "win32": "https://dl.google.com/android/repository/platform-tools-latest-windows.zip",
     "linux": "https://dl.google.com/android/repository/platform-tools-latest-linux.zip",
+}
+
+# ---- Bootloader unlock (menu "Unlock the bootloader") --------------------------------------------------------------
+# An advanced, device-erasing step for Go 7s that ship LOCKED and will not take `fastboot flashing unlock` on their
+# stock bootloader. It follows xevxx's documented method (a Go 7 BW owner, Onyx 4.3.1-rel 2026-11-13, the build we ship
+# over): over EDL, write a modified abl (AuroraWright's, built for the Note Air5 C) to abl_a and abl_b so the stock
+# bootloader's unlock refusal and unlocked-bootloader warning are skipped; reboot; over fastboot run `flashing unlock`
+# + `flashing unlock_critical`, confirm with `oem device-info`, and erase userdata; then (optional) put the original
+# abl back from the backup, which on the author's device kept both unlock flags true.
+# BookedOS never bundles this third-party bootloader and never writes an unverified one: the image is PINNED by sha256
+# and either found beside the installer or fetched and checked against the pin (as the EDL loader is). There is a real
+# risk of bricking the tablet; the step wipes it and asks the owner to type UNLOCK first. No release gate was run on a
+# locked device (the owner has none); the owner's instruction is to ship it with the at-your-own-risk warning.
+UNLOCK_ABL_SHA256 = "60ca60d7ccc6288b939b1f0e822c437ffc94dc8aa9078ac68297439862385dcb"  # xevxx's ablmod.img, as used
+UNLOCK_ABL_SIZE = 151_552        # written to the start of each 1 MiB abl partition; the rest of the partition is left
+UNLOCK_ABL_NAMES = ("abl_a", "abl_b")
+# Where the image is fetched when it is not beside the installer. A mutable third-party URL: the PIN, not the URL, is
+# what makes it safe (a changed file fails the check and nothing is written). The owner may instead drop ablmod.img or
+# ablmod.zip beside the installer, or point this at a copy they host.
+UNLOCK_ABL_URL = "https://raw.githubusercontent.com/xevxx/snippets/main/ablmod.zip"
+UNLOCK_ABL_LOCAL = ("ablmod.img", "ablmod.zip")   # looked for in the installer folder, then the kit root
+UNLOCK_ABL_MAX = 4 << 20         # a fetched zip or image larger than this is refused before it is read into memory
+
+# Why an unlock run ended, for the log and the closing message (like install.REASONS). The owner reads the state back
+# off the tablet; these only record what this computer saw.
+UNLOCK_REASONS = {
+    "already": "the bootloader was already unlocked; nothing was changed",
+    "flashed": "the modified bootloader was written to both slots and read back",
+    "unlocked": "fastboot reported the bootloader unlocked",
+    "wiped": "personal data was erased",
+    "no_restart": "the tablet did not confirm a restart command",
+    "restored": "the original bootloader was put back from the backup",
+    "no_adb": "the tablet did not come back on adb after the bootloader was written",
+    "no_fastboot": "the tablet did not reach fastboot mode",
+    "unlock_refused": "fastboot did not report the bootloader unlocked after the unlock command",
 }
 
 USB_VID, PID_EDL, PID_DUMP = 0x05C6, 0x9008, 0x900E
@@ -295,15 +330,53 @@ class Ui:
     def info(self, s):      self._print("  ..    " + s, "  ..    " + s)
     def head(self, s):      self._print("\n" + self._c("1", s) + "\n" + "-" * len(s), "\n" + s + "\n" + "-" * len(s))
 
-    def ask(self, prompt, default=None):
+    def ask(self, prompt, default=None, keep=True):
+        """keep=False: the answer stays out of the session's log (a way to reach the person, a note). The log can be
+        sent later, or attached to a public issue, and until 2026-12-25 an email address typed here went with it."""
         suffix = f" [{default}]" if default is not None else ""
         try:
             v = input(f"  {prompt}{suffix}: ").strip()
         except EOFError:
             self.eof = True
             v = ""
-        self.log(f"  {prompt}{suffix}: {v}")
+        self.log(f"  {prompt}{suffix}: {v if keep else ('(answered; not kept in this log)' if v else '')}")
         return v or (default if default is not None else "")
+
+    def input_waiting(self) -> bool:
+        """Is more typed or pasted input already waiting? Only asked on a real terminal; anything unsure counts as no."""
+        try:
+            if not sys.stdin.isatty():
+                return False
+            if sys.platform == "win32":
+                import msvcrt
+                return bool(msvcrt.kbhit())
+            import select
+            return bool(select.select([sys.stdin], [], [], 0.05)[0])
+        except Exception:  # noqa: BLE001
+            return False
+
+    def ask_lines(self, prompt, limit=4000) -> str:
+        """A text of several lines, ended by an empty line, and never kept in the log. A pasted text may hold empty
+        lines of its own: an empty line ends the text only when nothing more is waiting, so the rest of a paste does
+        not land in the questions that follow (until 2026-12-25 a note was one line, and the second pasted line was
+        taken for the person's contact). Past `limit` characters the rest is read and dropped."""
+        lines, first = [], True
+        while True:
+            try:
+                line = input(f"  {prompt}: " if first else "  ").rstrip()
+            except EOFError:
+                self.eof = True
+                break
+            first = False
+            if not line.strip() and not self.input_waiting():
+                break
+            lines.append(line)
+        text = "\n".join(lines).strip()
+        cut = len(text) > limit
+        self.log(f"  {prompt}: " + (f"({len(text)} characters; not kept in this log)" if text else ""))
+        if cut:
+            self.info(f"that is longer than {limit} characters: only the first {limit} are kept")
+        return text[:limit].rstrip()
 
     def confirm_word(self, word, what):
         """A typed word for the steps that change the device; anything else means no."""
@@ -593,20 +666,104 @@ def lock_words(blob: bytes) -> str:
     return f"unlocked {say[u]}, critical unlocked {say[c]}{odd}"
 
 
+def _abl_from_zip(data: bytes) -> bytes:
+    """The ablmod.img inside a zip (the shape xevxx ships), or the bytes unchanged when they are already a raw image.
+    Any archive trouble is a clean refusal, never an unexpected-error report, and nothing is read unbounded."""
+    import io
+    import zipfile
+    if data[:2] != b"PK":
+        return data
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            names = [n for n in zf.namelist() if n.lower().endswith(".img") and not n.endswith("/")]
+            if len(names) != 1:
+                raise Abort(f"the modified-bootloader zip holds {len(names)} .img files, expected one")
+            info = zf.getinfo(names[0])
+            if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                # Python unpacks the other methods whole before it cuts them to size, so their output is not bounded
+                raise Abort("the modified-bootloader zip uses a compression this installer does not read; unpack it and "
+                            "put ablmod.img beside the installer")
+            if (info.file_size or 0) > UNLOCK_ABL_MAX:
+                raise Abort("the modified-bootloader image in the zip is larger than expected")
+            with zf.open(info) as f:                 # bounded read: never trust the declared size alone
+                img = f.read(UNLOCK_ABL_MAX + 1)
+            if len(img) > UNLOCK_ABL_MAX:
+                raise Abort("the modified-bootloader image in the zip is larger than expected")
+            return img
+    except Abort:
+        raise
+    except Exception as e:  # noqa: BLE001 a damaged archive raises many kinds; the image is only ever used by its checksum
+        raise Abort(f"the modified-bootloader archive could not be read ({e}); nothing was changed")
+
+
+def resolve_unlock_abl(ui, folder: Path, fetch=None) -> bytes:
+    """The modified abl, verified against the pinned sha256 and size, as exactly UNLOCK_ABL_SIZE bytes. It is never
+    bundled: it is read from a copy beside the installer, or fetched from UNLOCK_ABL_URL and checked. Any mismatch (or
+    no copy and no fetch) raises Abort before anything is written. `fetch` is swapped for a fake in tests."""
+    raw = None
+    where = ""
+    for base in (folder, ROOT):
+        for name in UNLOCK_ABL_LOCAL:
+            p = Path(base) / name
+            if p.is_file():
+                try:
+                    with open(p, "rb") as f:            # a bounded read from the open handle, no stat/read race
+                        raw = f.read(UNLOCK_ABL_MAX + 1)
+                except OSError as e:
+                    raise Abort(f"{p} could not be read ({e}); nothing was changed")
+                if len(raw) > UNLOCK_ABL_MAX:
+                    raise Abort(f"{p} is larger than a bootloader image should be; not used")
+                where = str(p)
+                break
+        if raw is not None:
+            break
+    if raw is None:
+        getter = fetch
+        if getter is None:
+            ui.info("The modified bootloader is not bundled with BookedOS. It can be fetched once from the address it is")
+            ui.info(f"published at and checked against a fixed checksum ({UNLOCK_ABL_URL}, under 1 MB), or you can place a")
+            ui.info(f"copy you trust ({' or '.join(UNLOCK_ABL_LOCAL)}) beside this installer.")
+            if not ui.yes("Fetch it now?"):
+                raise Abort("no modified bootloader to work from; nothing was changed")
+            getter = lambda: _fetch_bytes(UNLOCK_ABL_URL, UNLOCK_ABL_MAX)  # noqa: E731
+        try:
+            raw, where = getter(), UNLOCK_ABL_URL
+        except Exception as e:  # noqa: BLE001 network, disk, anything: nothing is written
+            raise Abort(f"could not fetch the modified bootloader ({e}); nothing was changed")
+    img = _abl_from_zip(raw)
+    got = hashlib.sha256(img).hexdigest()
+    if got != UNLOCK_ABL_SHA256:
+        raise Abort(f"the modified bootloader from {where} does not match the expected checksum ({got[:16]}...); "
+                    "nothing was changed")
+    if len(img) != UNLOCK_ABL_SIZE:
+        raise Abort(f"the modified bootloader is {len(img)} bytes, expected {UNLOCK_ABL_SIZE}; nothing was changed")
+    ui.ok(f"modified bootloader verified ({where}, sha256 {got[:16]}...)")
+    return img
+
+
+def _fetch_bytes(url: str, limit: int, timeout: int = 30) -> bytes:
+    import urllib.request
+    with urllib.request.urlopen(url, timeout=timeout) as r:   # noqa: S310 a pinned https URL, checked by sha256 after
+        data = r.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("the download is larger than expected")
+    return data
+
+
 # What a locked tablet's owner is told, in every place the installer finds one: what was read, what this installer
-# does not do, and what it needs. Nothing about what Boox supports: that is not ours to state (review 2026-12-09).
-LOCKED_HELP = ("This installer never unlocks a bootloader, and nothing was changed.",
+# does and does not do, and what it needs. Nothing about what Boox supports: that is not ours to state (review 2026-12-09).
+LOCKED_HELP = ("BookedOS did not change anything; Install needs an unlocked bootloader and this tablet's is locked.",
                "Go 7s have been seen both unlocked and locked as they come out of the box. BookedOS installs on an",
                "unlocked Go 7 that runs the Boox firmware this release names.",
                "",
                "You can still Back up this tablet from the menu while it is locked; that only reads it.",
                "",
-               "Unlocking is the owner's own step and it ERASES the tablet. What Install needs is the ordinary unlocked",
-               "state ('fastboot flashing unlock' after turning on OEM unlocking in Boox's Developer options); it does",
-               "not require the separate critical unlock. Some Go 7s that ship locked will not take the unlock command",
-               "at all until their bootloader has been modified first, over EDL: that is an advanced step, specific to",
-               "those units, with a real risk of bricking the tablet, and this installer does not do it for you.",
-               "Once the tablet reports its bootloader unlocked, start this installer again.")
+               "Unlocking ERASES the tablet. On most Go 7s it is the ordinary 'fastboot flashing unlock' (after turning",
+               "on OEM unlocking in Boox's Developer options); it does not need the separate critical unlock. Some Go 7s",
+               "that ship locked will not take that command until their bootloader is modified first. The menu's",
+               "'Unlock the bootloader' can attempt that advanced step for you: it writes a modified bootloader over the",
+               "cable and carries a real risk of bricking the tablet, so it is done at your own risk.",
+               "Once the tablet reports its bootloader unlocked, start Install again.")
 
 
 def vbmeta_flags(blob: bytes):
@@ -1196,6 +1353,15 @@ class Env:
         local = TOOLS / "platform-tools" / ("adb.exe" if self.os == "win32" else "adb")
         return local if local.exists() else None
 
+    def fastboot(self) -> Path | None:
+        """fastboot, for the bootloader-unlock step. It ships in the same platform-tools as adb, so fetch_adb brings it
+        too; this only locates it."""
+        p = shutil.which("fastboot")
+        if p:
+            return Path(p)
+        local = TOOLS / "platform-tools" / ("fastboot.exe" if self.os == "win32" else "fastboot")
+        return local if local.exists() else None
+
     def fetch_adb(self) -> Path | None:
         ui = self.ui
         url = PLATFORM_TOOLS[self.os]
@@ -1212,13 +1378,16 @@ class Env:
                 urllib.request.urlretrieve(url, z)
                 with zipfile.ZipFile(z) as zf:
                     zf.extractall(TOOLS)
-            adb = self.adb()
-            if adb and self.os != "win32":
-                adb.chmod(0o755)
+            if self.os != "win32":
+                pt = TOOLS / "platform-tools"
+                for name in ("adb", "fastboot"):      # only the copies just extracted here, never a system binary on PATH
+                    t = pt / name
+                    if t.exists():
+                        t.chmod(0o755)
                 if self.os == "darwin":
                     subprocess.run(["xattr", "-dr", "com.apple.quarantine", str(TOOLS)], capture_output=True)
             ui.ok("adb ready")
-            return adb
+            return self.adb()
         except Exception as e:   # network, disk, zip
             ui.bad(f"could not fetch it: {e}")
             ui.info("check the internet connection and try again")
@@ -1434,29 +1603,38 @@ class Edl:
         for line in diag.device(lambda text: self._adb("-s", serial, "shell", text)):
             self.ui.log(line)
         self.ui.ok("device connected with USB debugging: switching it to EDL mode")
+        self.sent_serial = serial   # who we are switching: bound BEFORE the command, so that even a lost or refused
+        #                             acknowledgement (the tablet may have left the bus as it restarted) still names the
+        #                             one tablet that must be the one to arrive in EDL mode. Install, Back up and Unlock
+        #                             check it; without binding first, a refused ack let a swapped tablet through (review
+        #                             round 5, finding 1).
         said = self._adb("-s", serial, "reboot", "edl").strip()
         if said.lower().startswith(("error", "adb: error", "adb: unable")):
-            self.ui.log("[installer] the restart into EDL mode was refused: " + said[:200])
+            self.ui.log("[installer] the restart into EDL mode was not confirmed: " + said[:200])
             return "refused"        # not "sent": the next look tries again, and the cable steps follow in time
         return "sent"
 
-    def wait(self, timeout=1800, cable_after=90) -> bool:
+    def wait(self, timeout=1800, cable_after=90, switch=True) -> bool:
+        """switch=False: only wait. For a caller that sent its own tablet into EDL mode and must not have another one
+        that is on adb sent after it. sent_serial: the adb serial of the device this wait sent, "" when it sent none."""
+        self.sent_serial = ""
         try:
-            return self._wait(timeout, cable_after)
+            return self._wait(timeout, cable_after, switch)
         finally:
             self.adb_stop()
 
-    def _wait(self, timeout, cable_after) -> bool:
+    def _wait(self, timeout, cable_after, switch=True) -> bool:
         ui = self.ui
-        ui.head("Connect the device")
-        ui.say(ADB_STEPS)
+        if switch:
+            ui.head("Connect the device")
+            ui.say(ADB_STEPS)
         t0, last = time.time(), None
         adb_state, cable_shown, sent_at = None, False, None
         mixed = False      # more than one Android device was listed: this wait switches no device by itself any more
         pnp_at, helped = t0, False   # helped: the driver steps were shown in this wait (once, review item 8)
         while time.time() - t0 < timeout:
             seen = self.present()
-            if not seen.get("edl") and not seen.get("dump") and seen.get("adb") and adb_state != "sent" and not mixed:
+            if not seen.get("edl") and not seen.get("dump") and seen.get("adb") and adb_state != "sent" and not mixed and switch:
                 state = self.adb_to_edl()
                 if state == "sent":
                     sent_at = time.time()
@@ -2486,7 +2664,7 @@ class Restore:
         if left is not None:
             # a backup of some partitions cannot finish a whole-device write that stopped halfway (round 3: asked before
             # the first write, not only before the restart)
-            ui.bad(f"an install or a restore of the whole device stopped before it finished (backup {left.name}); nothing was written.")
+            ui.bad(f"an install or a restore of the whole device stopped before it finished (backup {anyfw.mark_shown(left)}); nothing was written.")
             ui.bad("Choose Restore a backup and pick that backup.")
             return False
         same = same_device(m.get("device_id"), self.edl.identity)
@@ -2700,7 +2878,7 @@ class Restore:
                       if p.resolve() not in mine]
             left = others[-1] if others else None
             if left is not None:
-                ui.bad(f"The device was NOT restarted: an install or a restore of the whole device stopped before it finished (backup {left.name}).")
+                ui.bad(f"The device was NOT restarted: an install or a restore of the whole device stopped before it finished (backup {anyfw.mark_shown(left)}).")
                 ui.bad("Choose Restore a backup and pick that backup.")
                 return False
         scratch = (folder or self.edl.workdir) / ".misc.tmp"
@@ -3594,15 +3772,19 @@ def menu(ui, env, edl, backups_root, image_dir, heal_runner=None) -> int:
                                        "Back up the tablet (to this computer)",
                                        "Restore a backup",
                                        "Heal the stock firmware (privacy)",
+                                       "Unlock the bootloader (advanced, erases the tablet)",
+                                       "Send a note to BookedOS",
                                        "Quit"])
-                i = {0: 0, 1: 1, 2: 2, 3: 3, 4: 5}.get(i, i)
+                i = {0: 0, 1: 1, 2: 2, 3: 3, 4: 6, 5: 7, 6: 5}.get(i, i)
             else:
                 i = ui.pick("Choose", ["Install BookedOS (backs up first, all in one go)",
                                        "Back up the device (to this computer)",
                                        "Restore a backup",
                                        "Heal the stock firmware (privacy)",
                                        "Upgrade to BookedOS, step by step",
+                                       "Send a note to BookedOS",
                                        "Quit"])
+                i = {5: 7, 6: 5}.get(i, i)
         except KeyboardInterrupt:
             ui.say("\n  Bye.")
             return 0
@@ -3633,8 +3815,21 @@ def menu(ui, env, edl, backups_root, image_dir, heal_runner=None) -> int:
                 result = Restore(env, ui, edl, backups_root).run()
             elif i == 3:
                 result = Heal(env, ui, adb_runner=heal_runner).run()
+            elif i == 6:
+                import anyfw
+                tool = f"BookedOS installer {VERSION}"
+                pub, maint = profile_keys()
+                with KeepAwake():
+                    result = anyfw.Unlock(env, ui, edl, image_dir, backups_root, SITE, LOADER_SHA, USB_VID, PID_EDL,
+                                          tool, keys=pub, maintainer_keys=maint).run()
             elif i == 4:
                 result = Upgrade(env, ui, edl, image_dir, backups_root).run()
+            elif i == 7:
+                if env.dry_run:                  # as the log after a problem: a dry run sends nothing
+                    ui.info("dry run: a note is not sent from here")
+                else:
+                    import sendlog
+                    sendlog.note(ui, VERSION)
             else:
                 ui.say("  Bye.")
                 return 0
@@ -3644,7 +3839,8 @@ def menu(ui, env, edl, backups_root, image_dir, heal_runner=None) -> int:
         except Abort as e:
             ui.bad(str(e))
         if not result or result in ("started", "not observed"):     # a problem it got past is none
-            offer_log(ui, env, ("Install", "Back up", "Restore", "Heal", "Upgrade")[i], image_dir, began)
+            jobs = {0: "Install", 1: "Back up", 2: "Restore", 3: "Heal", 4: "Upgrade", 5: "Quit", 6: "Unlock", 7: "a note"}
+            offer_log(ui, env, jobs.get(i, "the menu"), image_dir, began)
 
 
 if __name__ == "__main__":

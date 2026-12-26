@@ -141,7 +141,7 @@ def main():
     print(f"== traces of the build machine: {'none' if not hits else len(hits)}")
     bad += len(hits)
     # the installer's own tests, inside the kit
-    r = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests"], cwd=kit / "installer-files", capture_output=True, text=True)
+    r = subprocess.run([sys.executable, "tests/parallel.py"], cwd=kit / "installer-files", capture_output=True, text=True)
     last = (r.stdout + r.stderr).strip().splitlines()
     print("== tests: " + " / ".join(l for l in last[-3:] if l.strip()))
     if r.returncode:

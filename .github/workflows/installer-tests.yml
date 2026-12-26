@@ -14,7 +14,7 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90             # Windows took 39 of 45 minutes on 2026-12-14; the checksum tests (12-16) took it over
+    timeout-minutes: 330            # Windows is several times slower than a Mac, and 3.23 added many tests (they run several at a time)
     defaults:
       run:
         working-directory: bookedos-installer
@@ -24,9 +24,9 @@ jobs:
         with:
           python-version: "3.12"
       - name: Saving backups, restoring, and the log
-        run: python -m unittest -v tests.test_txlog tests.test_takecapture tests.test_anyfw tests.test_user_reports tests.test_diag tests.test_chip_sizes tests.test_sendlog tests.test_tool_output
+        run: python tests/parallel.py test_txlog test_takecapture test_anyfw test_user_reports test_diag test_chip_sizes test_sendlog test_tool_output
       - name: "The release gate: whole installs, backups and restores on pretend tablets"
-        run: python -m unittest -v tests.test_release_gate tests.test_devprofile tests.test_install tests.test_gpt_state tests.test_lpmeta tests.test_avbverify tests.test_ext4ro tests.test_session
+        run: python tests/parallel.py test_release_gate test_devprofile test_install test_gpt_state test_lpmeta test_avbverify test_ext4ro test_session
       - name: The log inbox answers (it refuses this one, so nothing is saved)
         shell: python
         run: |

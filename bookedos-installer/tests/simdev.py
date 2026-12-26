@@ -384,8 +384,9 @@ def connect(sess):
 class Ui:
     """The installer's screen, kept as lines; the check code is typed by whoever "reads the tablet's screen"."""
 
-    def __init__(self, code=lambda: "", words=("INSTALL", "RESTORE")):
+    def __init__(self, code=lambda: "", words=("INSTALL", "RESTORE"), yes_to=False):
         self.lines, self.bads, self.trouble, self.code, self.words = [], [], [], code, words
+        self.yes_to = yes_to            # what ui.yes(...) answers (the Unlock restore prompt, say)
 
     def say(self, s=""):
         self.lines.append(str(s))
@@ -405,6 +406,9 @@ class Ui:
     def confirm_word(self, word, what):
         return word in self.words
 
+    def yes(self, prompt, default="y"):
+        return self.yes_to
+
     def ask(self, prompt, default=None):
         return self.code()
 
@@ -418,7 +422,9 @@ class Env:
 
 
 class Edl:
-    def wait(self):
+    sent_serial = ""
+
+    def wait(self, timeout=1800, cable_after=90, switch=True):
         return True
 
 

@@ -23,6 +23,17 @@ class Scrub(unittest.TestCase):
             self.assertNotIn(gone, diag.scrub(text, homes), text)
             self.assertNotIn("1122334455", diag.scrub(text, homes))
 
+    def test_a_user_folder_with_spaces_in_its_name(self):
+        """Until 2026-12-25 "C:\\Users\\Jane Doe\\Desktop" kept " Doe": the name ended at its first space. A typed note
+        can hold such a path for another user than the one running the installer."""
+        mac = "/" + "Users/"      # in two pieces: a kit's own check for its maker's folders refuses the whole word
+        for text, gone, kept in [(r"C:\Users\Jane Doe\Desktop\kit", "Doe", r"\Desktop\kit"), (mac + "Jane Q Doe/kit/x.log", "Doe", "/kit/x.log"),
+                                 ("/home/a b/c and /tmp/x", "a b", "/c and /tmp/x")]:
+            out = diag.scrub(text, [])
+            self.assertNotIn(gone, out, text)
+            self.assertIn(kept, out, text)
+        self.assertEqual(diag.scrub(f"see {mac}jane for it", []), f"see {mac}... for it")     # the words after it stay
+
     def test_what_is_needed_stays(self):
         for text in ("erasing 103202527 sectors at sector 18923776 failed", "total_blocks 122126336, prod_name SCA64G",
                      "06:52:11 backup: part 3 of 59", "2026-12-04_062635-go7-whole", "manufacturer_id 223"):

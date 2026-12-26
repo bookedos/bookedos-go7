@@ -35,12 +35,34 @@ def trim(text: str, head=HEAD, tail=TAIL) -> str:
     return text[:head] + f"\n[... {len(text) - head - tail} characters left out ...]\n" + text[-tail:]
 
 
+NOTE_MAX = 4000                     # characters of a typed note
+CAPS = {"note": NOTE_MAX, "contact": 200, "problem": 600}
+
+
 def body(report: dict) -> bytes:
+    """The request, with the log shortened until it fits. The typed fields are capped first, so they alone can never
+    fill the body: until 2026-12-25 a very long note made this loop run for ever."""
+    report = {k: (v[:CAPS[k]] if k in CAPS and isinstance(v, str) else v) for k, v in report.items()}
     data, part = b"", 1.0
     while not data or len(data) > MAX_BODY:
+        if part < 0.01:
+            raise NotSent("it is too big to send")
         data = json.dumps({**report, "log": trim(report["log"], int(HEAD * part), int(TAIL * part))}, ensure_ascii=False).encode("utf-8", "replace")
         part *= 0.7
     return data
+
+
+def with_note(note: str, log: str) -> str:
+    """The typed note at the END of the log text. The inbox keeps a report's log and a few short fields and nothing
+    else, so a note sent as a field of its own was dropped there (review 2026-12-25); in the log it is kept, shown on
+    the dashboard and fetched by the maintainer's tool like the rest, and the end of the log is what the owner's email
+    quotes. body() keeps a long log's start and end, so the note is not what gets left out."""
+    return f"{log.rstrip()}\n\nThe person's note:\n{note}\n" if note else log
+
+
+def note_log(version: str, note: str) -> str:
+    """What a note from the menu sends as its "log": the inbox takes only a text that says it is from the installer."""
+    return with_note(note, f"BookedOS installer {version}\nA note sent from the installer's menu. No log goes with it.\n")
 
 
 def post(data: bytes, version: str) -> str:
@@ -75,6 +97,7 @@ def offer(ui, job: str, image: str, version: str, since: float, send=post):
     """Ask, show, send. Never raises, never sends on an empty or closed input."""
     problem = ui.trouble[0] if ui.trouble else ""
     ui.trouble.clear()
+    sending = False
     if not ui.log_path or ui.eof:
         return
     try:
@@ -93,17 +116,65 @@ def offer(ui, job: str, image: str, version: str, since: float, send=post):
             ui.say("  Not sent.")
             return
         ui.say("  Thank you for testing BookedOS: every log sent helps fix the installer for the next person.")
-        ui.say("  With a GitHub or Reddit username, or an email address, you can be reached with a fix to try. It is used")
-        ui.say("  only to answer you about this report. Without one there is no way to get back to you.")
-        contact = ui.ask("GitHub or Reddit username (say which) or email address, or press Enter to send without one")
+        ui.say("  Anything you want to add about what happened? Type it, and finish with an empty line (or just press Enter")
+        ui.say("  to skip). Press Enter for a new line whenever you like: a very long single line stops taking letters.")
+        extra = diag.scrub(ui.ask_lines("Your note", NOTE_MAX))
+        contact = ask_contact(ui)
         ui.info("sending ...")
-        report = send(body({"installer": version, "image": image, "job": job, "contact": contact, "problem": diag.scrub(problem),
-                            "log": text}), version)
+        data = body({"installer": version, "image": image, "job": job, "contact": contact, "note": extra,
+                     "problem": diag.scrub(problem), "log": with_note(extra, text)})
+        sending = True
+        report = send(data, version)
+        sending = False
         ui.ok(f"sent, thank you. Your report number is {report}: mention it if you write about this on GitHub or Reddit.")
     except KeyboardInterrupt:
-        ui.say("\n  Not sent.")
+        ui.say("\n  Stopped while sending: it may or may not have arrived." if sending else "\n  Not sent.")
     except Exception as e:  # noqa: BLE001 a log that cannot be sent never adds a problem of its own
         ui.info(f"the log could not be sent ({e}). It is saved here, and can be attached to a GitHub issue: {ui.log_path}")
+
+
+CONTACT_PROMPT = "GitHub or Reddit username (say which) or email address, or press Enter to leave it out"
+
+
+def ask_contact(ui) -> str:
+    """How to be reached, for an update: a username or an email, never a name. Used only to answer this report; without
+    one there is no way to get back to the person."""
+    ui.say("  To get an update (a fix to try, or an answer), leave a GitHub or Reddit username, or an email address. It")
+    ui.say("  is used only to reply to you about this, and nothing else. Without one there is no way to reach you.")
+    return ui.ask(CONTACT_PROMPT, keep=False).strip()      # never in the session's log: that may be sent or posted later
+
+
+def note(ui, version: str, send=post):
+    """Send a note to the BookedOS team at any time (menu), with an optional way to be reached for an update. Never
+    raises, never sends on an empty note or a closed input."""
+    if getattr(ui, "eof", False):
+        return
+    sending = False
+    try:
+        ui.say("\n  Send a note to the BookedOS team: a bug, a question, something that went well, anything.")
+        ui.say("  It holds only what you type here and the installer's version, nothing about the tablet or this computer.")
+        ui.say("  Type your note and finish with an empty line (an empty first line cancels). Press Enter for a new line")
+        ui.say("  whenever you like: a very long single line stops taking letters.")
+        text = diag.scrub(ui.ask_lines("Your note", NOTE_MAX))
+        if not text:
+            ui.say("  Nothing sent.")
+            return
+        contact = ask_contact(ui)
+        if ui.ask("Send this note now? (y = yes, Enter = no)").strip().lower() not in ("y", "yes"):
+            ui.say("  Not sent.")
+            return
+        ui.info("sending ...")
+        first = text.splitlines()[0]
+        data = body({"installer": version, "kind": "note", "job": "note", "problem": first, "note": text,
+                     "contact": contact, "log": note_log(version, text)})
+        sending = True
+        report = send(data, version)
+        sending = False
+        ui.ok(f"sent, thank you. Your note's number is {report}: mention it if you write about this on GitHub or Reddit.")
+    except KeyboardInterrupt:
+        ui.say("\n  Stopped while sending: it may or may not have arrived." if sending else "\n  Not sent.")
+    except Exception as e:  # noqa: BLE001 a note that cannot be sent never becomes a problem of its own
+        ui.info(f"the note could not be sent ({e}).")
 
 
 def show(ui, text: str):

@@ -14,6 +14,11 @@ import errno
 import gzip
 import hashlib
 import json
+import os
+import re
+import stat
+import subprocess
+import sys
 import time
 import traceback
 from pathlib import Path
@@ -170,7 +175,57 @@ def mark_unfinished(folder: Path, unit: str):
     (3.18); the manifest beside it still counts as well."""
     p = Path(folder) / Recover.UNFINISHED
     if not p.exists():
-        txlog.publish(p, Recover.NOTE + (f"unit: {unit}\n".encode() if unit else b""))
+        put_mark(p, Recover.NOTE + (f"unit: {unit}\n".encode() if unit else b""))
+
+
+def put_mark(p: Path, text: bytes):
+    """Make a mark that was not there. When saving it fails part way (the folder's flush on Windows raises after the file
+    is already in place), the half-made mark is taken away again before the failure goes on: the caller writes nothing to
+    the tablet on a failed mark, and a mark left behind would hold a whole tablet for good (review 2026-12-25)."""
+    try:
+        txlog.publish(p, text)
+    except BaseException:
+        try:
+            p.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def backup_id(folder) -> str:
+    """One name for a backup wherever it is kept: the sha256 of its manifest, so a copy of the backup has the same one.
+    Its resolved place when the manifest cannot be read."""
+    try:
+        return hashlib.sha256((Path(folder) / "manifest.json").read_bytes()).hexdigest()
+    except OSError:
+        return hashlib.sha256(os.fsencode(str(Path(folder).resolve()))).hexdigest()
+
+
+def kit_marker(kit, unit: str, folder) -> Path:
+    """The folder in the kit's own backups that says "a Restore of this tablet from a backup kept ELSEWHERE did not
+    finish". One per tablet and backup, at a place worked out from the two alone, so that any later Restore of that
+    backup onto that tablet finds and removes it, whichever run made it. The name holds no serial number (it is shown
+    on the screen and lands in the log)."""
+    return Path(kit) / ("restore-unfinished-" + hashlib.sha256(f"{unit}|{backup_id(folder)}".encode()).hexdigest()[:12])
+
+
+def mark_place(p) -> str:
+    """For a kit marker (kit_marker): where the backup it stands for is kept. "" for a backup's own folder."""
+    try:
+        with open(Path(p) / Recover.UNFINISHED, "rb") as fh:
+            head = fh.read(4096)
+    except OSError:
+        return ""
+    for line in head.decode("utf-8", "replace").splitlines():
+        if line.startswith("backup: ") and line[8:].strip():
+            return line[8:].strip()
+    return ""
+
+
+def mark_shown(p) -> str:
+    """What a marked folder is called on the screen: the backup's folder name, or for a kit marker the place of the
+    backup it stands for (the marker itself is no backup and is not in Restore's list)."""
+    return mark_place(p) or Path(p).name
 
 
 def outstanding(backups_root, unit: str, sure: bool = False):
@@ -194,7 +249,10 @@ def outstanding_all(roots, unit: str, sure: bool = False) -> list:
     found, seen = [], set()
     for root in roots:
         root = Path(root)
-        if not root.is_dir():
+        try:                                     # not is_dir(): newer Pythons answer False when the folder may not be
+            if not stat.S_ISDIR(os.stat(root).st_mode):      # looked at, and a mark in it would be passed over
+                continue
+        except (FileNotFoundError, NotADirectoryError):
             continue
         for p in root.iterdir():
             mark = p / Recover.UNFINISHED
@@ -226,6 +284,26 @@ def outstanding_all(roots, unit: str, sure: bool = False) -> list:
             if unit in names or (not names and not sure):
                 found.append((made, str(p), p))
     return [p for _, _, p in sorted(found)]
+
+
+def any_mark(root) -> bool:
+    """Does any backup here say some tablet is partly written, or can that not be told? For when no tablet could be
+    asked who it is, so none may be told to start."""
+    try:
+        folders = list(Path(root).iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    for p in folders:
+        try:
+            os.stat(p / Recover.UNFINISHED)
+            return True
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return True
+    return False
 
 
 def command_waiting(s, harmless=HARMLESS):
@@ -319,10 +397,14 @@ class Install:
     """Menu "Install BookedOS" on a tablet the profile qualifies."""
 
     def __init__(self, env, ui, edl, image_dir: Path, backups_root: Path, keys: dict, site: Path, loader_sha: str,
-                 vid: int, pid: int, tool: str, session_factory=None, confirmed=False, maintainer_keys=None):
+                 vid: int, pid: int, tool: str, session_factory=None, confirmed=False, maintainer_keys=None, mark_roots=None):
         self.env, self.ui, self.edl = env, ui, edl
         self.image_dir, self.backups_root, self.keys = Path(image_dir), Path(backups_root), keys
         self.site, self.loader_sha, self.vid, self.pid, self.tool = site, loader_sha, vid, pid, tool
+        # where to look for a partly-written mark when the tablet cannot say who it is (a busy loader): the kit's own
+        # backups by default, but every relevant root for Restore, whose chosen backup may be on another drive while a
+        # sibling in the kit holds the mark (review round 5, finding 4)
+        self.mark_roots = [Path(r) for r in mark_roots] if mark_roots else [Path(backups_root)]
         self.session_factory = session_factory
         self.confirmed = confirmed
         self.maintainer_keys = maintainer_keys or {}
@@ -335,6 +417,7 @@ class Install:
         self.harmless = HARMLESS   # what may wait in misc without harm; the profile's own list once it is loaded
         self.saw_command = False   # a waiting recovery command was read in this run
         self.held = False          # it could not be told whether the tablet is partly written: no restart
+        self.swapped = False       # not the tablet Android was told to switch: sent back to wait in EDL mode, untouched
         self.cleared = False       # the look for this unit's unfinished mark ended and found none. Until then the
         #                            tablet is never restarted by this job, whatever stops it and wherever (round 12)
 
@@ -353,6 +436,10 @@ class Install:
         try:
             return s.open(self._count)
         except sessmod.SessionError as e:
+            if ("did not start" in str(e) or "already running" in str(e)) and any(any_mark(r) for r in self.mark_roots):
+                raise Stop(f"{e}. A backup on this computer says a tablet is partly written. If it is this one, do NOT let "
+                           "it start: put it into EDL mode with the cable, then choose Restore and pick that backup. "
+                           + bookedos.CABLE_STEPS)
             if "did not start" in str(e) or "already running" in str(e):
                 raise Stop(f"{e}. Hold the tablet's POWER button about 20 seconds until it restarts, then start again")
             raise Stop(str(e))
@@ -408,8 +495,11 @@ class Install:
                 ui.bad("BookedOS was written and every write was read back, but the final check did not finish, so the")
                 ui.bad("tablet is kept from starting. It counts as partly written until a check passes.")
             ui.bad("The tablet is partly written and cannot start like this. Choose Restore a backup (menu) and pick the")
-            ui.bad("backup " + (self.left.name if self.left else "this installer just made") + ": it puts everything back.")
-            after_a_lost_connection(ui, self.left.name if self.left else "")
+            ui.bad("backup " + (mark_shown(self.left) if self.left else "this installer just made") + ": it puts everything back.")
+            after_a_lost_connection(ui, mark_shown(self.left) if self.left else "")
+        elif self.swapped:
+            if not hold(self):
+                ui.bad(SWAPPED_NOT_PARKED)
         elif self.held:
             hold(self)
             ui.bad("The tablet was NOT restarted and nothing was written: the backups folder was not read to the end, so it")
@@ -480,8 +570,14 @@ class Install:
             raise                 # is not restarted (review rounds 7 and 8)
         if left is not None:
             self.wrote, self.left = True, left      # it must not start, whatever happens from here on
-            raise Stop(f"this tablet is partly written: an install or a restore stopped before it finished (backup {left.name})")
+            raise Stop(f"this tablet is partly written: an install or a restore stopped before it finished (backup {mark_shown(left)})")
         self.cleared = True       # only here: the look ended and this unit has no unfinished mark
+        if sent_mismatch(self.edl, self.s.unit):
+            # not the tablet Android was told to switch (review round 5, finding 2): it is not written and not restarted.
+            # It is sent back to wait in EDL mode, as Unlock does, so the owner's next try uses it as it is; until
+            # 2026-12-25 the loader was left running on it and every next try ended in "hold POWER" and the same refusal.
+            self.swapped = True
+            raise Stop(swapped_words("Install"))
         prof = _profile(self.image_dir, self.keys, self.maintainer_keys, self.s.unit)
         self.harmless = tuple(prof.get("misc_harmless", [])) or HARMLESS
         if prof.get("_maintainer"):
@@ -676,8 +772,15 @@ class BackupJob:
                         s_.close()
                     except Exception:  # noqa: BLE001
                         pass
-                ui.bad(f"this tablet is partly written: an install or a restore stopped before it finished (backup {left.name}).")
+                ui.bad(f"this tablet is partly written: an install or a restore stopped before it finished (backup {mark_shown(left)}).")
                 ui.bad("It was not backed up and not restarted. Choose Restore a backup and pick that backup.")
+                return None
+            if sent_mismatch(self.edl, inst.s.unit):
+                # not the tablet Android was told to switch (review round 5, finding 2): not backed up, not restarted,
+                # sent back to wait in EDL mode (see Install)
+                ui.bad(swapped_words("Back up"))
+                if not hold(inst):
+                    ui.bad(SWAPPED_NOT_PARKED)
                 return None
             inst.cleared = True       # only here: the look ended and this unit has no unfinished mark
             disk = inst.s.disk
@@ -717,6 +820,8 @@ class Recover:
     FIRST = ("super", "metadata", "userdata", "misc")
     UNFINISHED = "restore-unfinished.txt"       # in the backup's folder while the tablet is partly written (by Install or Restore)
     NOTE = b"The tablet is partly written. Choose Restore a backup and pick this one to put everything back.\n"
+    POINTER = (b"The tablet is partly written: a Restore from the backup named below did not finish. This folder is not a\n"
+               b"backup. Choose Restore a backup and give that backup's folder to put everything back.\n")
 
     def __init__(self, env, ui, edl, folder: Path, site: Path, loader_sha: str, vid: int, pid: int, session_factory=None,
                  roots=()):
@@ -724,9 +829,55 @@ class Recover:
         # every place this unit's unfinished mark can be: beside the chosen backup, and the kit's own backups when the
         # chosen one is somewhere else (another drive)
         self.saw_command = False
+        self.kit_roots = [Path(r) for r in roots]          # the kit's own backups folder(s), passed by bookedos.Restore
         self.roots, self.unit = [Path(folder).parent] + [Path(r) for r in roots if Path(r) != Path(folder).parent], ""
+        self.kit_marks = []                                # marker folders this run placed in the kit root (finding 3)
         self.site, self.loader_sha, self.vid, self.pid = site, loader_sha, vid, pid
         self.session_factory = session_factory
+
+    def _mark(self):
+        """Mark the tablet partly written before the first restore write: in the chosen backup's folder as before, and
+        ALSO in the kit's own backups when the chosen backup is on another drive, so that Install, Back up and Unlock in
+        this kit (which look only in the kit) still hold the tablet until the restore finishes (review round 5, finding 3)."""
+        mark_unfinished(self.folder, self.unit)
+        here = self._real(self.folder.parent)
+        for kit in self.kit_roots:
+            if self._real(kit) == here:
+                continue                                   # the chosen backup already sits under this kit root
+            d = kit_marker(kit, self.unit, self.folder)
+            if d in self.kit_marks:
+                continue
+            try:
+                d.mkdir(parents=True, exist_ok=True)
+                if not (d / self.UNFINISHED).exists():
+                    put_mark(d / self.UNFINISHED, self.POINTER + f"unit: {self.unit}\nbackup: {self._real(self.folder)}\n".encode())
+                self.kit_marks.append(d)
+            except (OSError, txlog.DurabilityError):
+                pass                                       # a read-only kit drive: the chosen backup's own mark still stands
+
+    @staticmethod
+    def _real(p) -> Path:
+        try:
+            return Path(p).resolve()
+        except OSError:
+            return Path(p)
+
+    def _clear_kit_marks(self):
+        """The tablet equals this backup: the kit's marker for this tablet and THIS backup goes, whichever run put it
+        there. Until 2026-12-25 only the markers this very run had made were removed, so a Restore that was cut off after
+        its last write, then run again with nothing left to write, left the marker behind and Install, Back up and Unlock
+        refused a whole tablet for good. One exact path per kit root; nothing else is looked for or removed."""
+        for kit in self.kit_roots:
+            d = kit_marker(kit, self.unit, self.folder)
+            try:
+                if not mark_place(d):                      # not there, or not a marker of ours
+                    continue
+                txlog.remove(d / self.UNFINISHED)
+                d.rmdir()
+            except Exception as e:  # noqa: BLE001 the tablet is whole all the same: say it, and go on to the restart
+                self.ui.warn(f"could not remove the kit's note about this restore ({e}). The tablet is restored; delete the "
+                             f"folder {d} by hand, or Install and Back up will still take this tablet for partly written.")
+        self.kit_marks = []
 
     @staticmethod
     def regions(live: dict, disk: int) -> list:
@@ -749,7 +900,7 @@ class Recover:
             said = getattr(s, "digest", lambda *_: None)(off + pos, k)      # the tablet's own checksum, when it has one
             if said != hashlib.sha256(data).hexdigest() if said else s.read(off + pos, k) != data:
                 log.add(op=f"{name}@{pos}", phase="intent", length=k, sha256=hashlib.sha256(data).hexdigest())
-                mark_unfinished(self.folder, self.unit)
+                self._mark()
                 self.wrote = True
                 s.program(off + pos, data)
                 if s.read(off + pos, k) != data:
@@ -797,7 +948,7 @@ class Recover:
 
         self.at = ""
         inst = Install(self.env, ui, self.edl, self.folder, self.folder, {}, self.site, self.loader_sha, self.vid, self.pid,
-                       "", session_factory=self.session_factory)
+                       "", session_factory=self.session_factory, mark_roots=self.roots)
         try:
             s = inst._open(unit)
         except (Stop, sessmod.SessionLost, sessmod.SessionError) as e:
@@ -845,8 +996,15 @@ class Recover:
             # the tablet is whole all the same; only the stale note is left (a read-only drive, say)
             ui.warn(f"could not remove {self.folder / self.UNFINISHED} ({e}). The tablet is restored; delete that file by hand,")
             ui.warn("or Install and Back up will still take this tablet for partly written.")
+        self._clear_kit_marks()              # this restore's own kit-side marks are gone now that the tablet is whole
         still = outstanding(self.roots, unit)
-        if still is not None:
+        if still is not None and mark_place(still):
+            # a kit marker for a Restore from ANOTHER backup kept elsewhere: it stays (see above), but that backup may be
+            # gone for good, so the owner is told the one way past it
+            ui.warn(f"The kit still holds a note that a Restore from another backup did not finish: {mark_shown(still)}.")
+            ui.warn("Install and Back up will ask for a Restore from that backup first. This Restore finished and the tablet")
+            ui.warn(f"equals the backup you chose: if that other backup is not wanted any more, delete the folder {still} by hand.")
+        elif still is not None:
             ui.warn(f"Another backup's folder still says a job on this tablet did not finish: {still.name}.")
             ui.warn("Install and Back up will ask for Restore from that backup first.")
         if s.reset():
@@ -871,7 +1029,7 @@ class Recover:
         if now != was:
             # a write like any other: recorded before it is sent, so a stop here leaves a tablet that Restore finishes
             # and that is never restarted with the command still in place
-            mark_unfinished(self.folder, self.unit)
+            self._mark()
             self.wrote = True
             s.program(off, now)
             if s.read(off, 4096) != now:
@@ -921,6 +1079,659 @@ class Recover:
             self.ui.say("  Put the tablet into EDL mode with the cable, then run Restore again:")
             self.ui.say(bookedos.CABLE_STEPS)
 
+
+UNLOCK_INTRO = (
+    "  This is an advanced step for a Go 7 that ships LOCKED and will not take the ordinary unlock command. It is NOT",
+    "  needed on a tablet that is already unlocked or that unlocks with 'fastboot flashing unlock' on its own.",
+    "",
+    "  What it does, following a method a Go 7 owner published (xevxx):",
+    "    1. Backs up the whole tablet to this computer (the way back if anything goes wrong).",
+    "    2. Writes a modified bootloader, checked against a fixed checksum, to both bootloader slots over the cable.",
+    "    3. Restarts the tablet, then over fastboot unlocks the bootloader and ERASES all personal data.",
+    "    4. Offers to put the original bootloader back afterwards.",
+    "",
+    "  The modified bootloader was built for a different Boox model and is not made by BookedOS. Flashing a bootloader",
+    "  can BRICK the tablet, and this wipes it. It is not guaranteed to work on your unit. You do this AT YOUR OWN RISK.",
+    "  Having a Qualcomm 9008 EDL recovery cable to hand is strongly recommended; even then, recovery is not certain.",
+    "",
+    "  BEFORE YOU TYPE THE WORD: USB debug mode must be on (on the tablet: Apps, the menu with three lines, App",
+    "  Management) and this computer allowed on it. Without it the tablet cannot be sent into fastboot in step 3.",
+    "  If it is off, press Enter to go back, let the tablet start, turn it on, and choose Unlock again.",
+    "",
+    "  This computer must also be able to see the tablet in FASTBOOT mode for step 3, and the installer cannot test",
+    "  that before step 2. Windows needs a fastboot driver for the tablet; Linux needs USB permission for it (or the",
+    "  installer started with sudo). If the computer cannot see it, the unlock stops after step 2 and the tablet needs",
+    "  a full Restore from the backup (about two hours) before anything else.",
+    "",
+)
+FASTBOOT_UNSEEN = ("If the tablet is plugged in with a blank screen, this computer may not be able to see devices in fastboot "
+                   "mode (Windows: no fastboot driver for it; Linux: no USB permission for it)")
+UNLOCK_ADB_HINT = ("if the tablet has started and nothing happens here, turn on its USB debug mode (Apps, the menu with three "
+                   "lines, App Management) and keep the cable in")
+
+
+def board_serial(unit: str) -> str:
+    """The serial number a Go 7 shows in Android and in fastboot, from its EDL unit ("maker:serial" of its storage chip):
+    the chip's serial in lowercase hex. One function of the stock 4.3.1 bootloader makes it for Android's
+    androidboot.serialno, fastboot's USB serial and `getvar serialno` (read in its code 2026-12-22), and a real Go 7's adb
+    serial is exactly this. "" when the unit does not say."""
+    m = re.fullmatch(r"[^:]*:(\d+)", unit or "")
+    return f"{int(m.group(1)):x}" if m else ""
+
+
+def swapped_words(job: str) -> str:
+    """For the owner when sent_mismatch says so. Two things give it and the installer cannot tell them apart: a second
+    tablet, or ONE tablet whose Android serial number is not the one its storage chip gives (checked for the stock 4.3.1
+    bootloader only; the modified bootloader Unlock writes was never read). So it never says a second tablet is there,
+    and it names the way on: the tablet waits in EDL mode, and a tablet found waiting there was not sent by this run."""
+    return ("the tablet in EDL mode has a storage serial number that does not fit the Android serial number of the tablet "
+            "that was sent there. Either another tablet is connected, or this tablet shows another serial number in Android "
+            "(a modified bootloader can do that). Nothing was changed and it was not restarted: it waits in EDL mode. Make "
+            f"sure the Go 7 you mean is the ONLY device plugged into this computer, then choose {job} again: a tablet "
+            "already waiting in EDL mode is used as it is. To start the waiting tablet instead, hold its POWER button "
+            "about 20 seconds")
+
+
+SWAPPED_NOT_PARKED = ("That tablet did not confirm going back to wait in EDL mode. Hold its POWER button about 20 seconds to "
+                      "start it; nothing was written to it.")
+
+
+def sent_mismatch(edl, unit) -> bool:
+    """True when this EDL connection was reached by sending a specific tablet over from Android (adb reboot edl) and the
+    tablet now in EDL mode is a DIFFERENT one: its storage serial does not give the adb serial that was sent. A "" sent
+    serial (the tablet entered EDL by the cable, or none was sent) is never a mismatch. Install and Back up open whatever
+    is in EDL mode, so they must check this; Unlock makes the same check (review round 5, findings 1 and 2)."""
+    sent = getattr(edl, "sent_serial", "")
+    return bool(sent) and sent != board_serial(unit)
+
+
+class Unlock:
+    """Menu "Unlock the bootloader" (installer 3.23): the advanced, device-erasing step for a Go 7 that ships LOCKED and
+    will not take `fastboot flashing unlock` on its stock bootloader. It follows xevxx's method (bookedos.UNLOCK_ABL_*):
+    back up the whole tablet over EDL, write a pinned, checksum-verified modified abl to both slots, reboot, unlock over
+    fastboot and erase userdata, then offer to put the original abl back from the backup. Nothing is written until the
+    owner types UNLOCK and the modified bootloader has matched its checksum.
+
+    It goes through the installer's existing guards, the same way Install and Restore do. On the EDL connection the unit
+    is confirmed; an outstanding "partly written" mark, or a backups folder that cannot be read, stops it and the tablet
+    is held in EDL (never restarted), also when the run is stopped before that look has ended; the partition table must be
+    a Go 7's, exactly as the kit's signed profile has it; a recovery command waiting in misc stops it before any write; its
+    own writes are marked unfinished, and that mark stays until the tablet is whole again. No other device may be visible
+    to adb or fastboot when the writing starts, so what comes up afterwards is this tablet; it must be a Go 7, and its
+    serial must be the one its storage chip gives (`board_serial`, known before anything is written), or the owner is asked.
+    Fastboot must show that serial or the one it had in Android. Both documented unlock flags must read true before userdata is erased, and
+    a restart is only ever reported as asked for. The optional restore verifies the backup's files, reopens the SAME unit,
+    confirms the whole live partition table equals the backup's and that no recovery command waits, and writes the original
+    abl back at the backed-up offsets. If anything after the write leaves the tablet
+    unbootable, the whole-tablet EDL backup this step made is the way back (Restore), and the unfinished mark keeps other
+    jobs from restarting it.
+
+    No release gate was run on a real locked device (the owner has none); the owner's instruction is to ship it with the
+    at-your-own-risk warning. The fastboot phase cannot run in the simulator, so the tests drive injected adb and
+    fastboot runners (each returning (ok, output)) and prove the checksum gate, the typed-confirm gate, the unit,
+    single-device and Go-7 guards, honest outcome reporting, the marker lifecycle and the capture-based restore."""
+
+    ADB_WAIT = 300
+    FASTBOOT_WAIT = 180
+    EDL_RETURN_WAIT = 600   # for a tablet this run just sent from adb back into EDL mode (the general wait is 30 minutes)
+
+    def __init__(self, env, ui, edl, image_dir, backups_root, site, loader_sha, vid, pid, tool,
+                 session_factory=None, adb_runner=None, fastboot_runner=None, fetch=None, sleep=time.sleep, keys=None,
+                 maintainer_keys=None):
+        self.env, self.ui, self.edl = env, ui, edl
+        self.image_dir, self.backups_root = Path(image_dir), Path(backups_root)
+        self.keys, self.maintainer_keys = keys or {}, maintainer_keys or {}
+        self.site, self.loader_sha, self.vid, self.pid, self.tool = site, loader_sha, vid, pid, tool
+        self.adb_runner, self.fastboot_runner, self.fetch, self.sleep = adb_runner, fastboot_runner, fetch, sleep
+        self.inst = Install(env, ui, edl, image_dir, backups_root, {}, site, loader_sha, vid, pid, tool,
+                            session_factory=session_factory)
+        self.done = []          # reason keys reached, for the log and the closing message
+        self.backup = None      # the whole-tablet backup folder, once made
+        self.unit = ""          # the Go 7's EDL unit, held so the restore reopens the same tablet
+        self.wrote = False      # a bootloader write is in flight: a failure now leaves the tablet in EDL
+        self.held = False       # it is not known the tablet is whole (outstanding mark, or the folder could not be read)
+        self.swapped = False    # not the tablet Android was told to switch: held in EDL, untouched
+        self.misc_unsure = False  # misc read two ways, or not at all, right before the write: no restart on that doubt
+        self.saw_command = False  # a recovery command was read waiting in misc this run
+        self.marked = False     # the backup's unfinished mark is in place (cleared only when the tablet is bootable again)
+        self.wiped_ok = False   # the unlock was confirmed and userdata erased
+        self.restore_failed = False   # the original bootloader's writing began and is not finished
+        self.cleared = False    # the look for this unit's unfinished mark ended with none (as in Install): until then the
+        #                         tablet is never restarted, whatever stops the run and wherever
+        self.serials = set()    # what this Go 7 may be called: by its storage chip (known in EDL), and by Android once started
+        self.backup_bad = False # the backup was found unusable: no message may promise a Restore from it
+
+    # ---- adb / fastboot. The runners return (ok, output); the real ones read the exit code (injected in tests). ----
+    def _adb(self, *args, timeout=60):
+        if self.adb_runner is not None:
+            return self.adb_runner(list(args))
+        p = self.env.adb() or self.env.fetch_adb()
+        if not p:
+            return (False, "")
+        try:
+            r = subprocess.run([str(p)] + list(args), capture_output=True, text=True, timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired):
+            return (False, "")
+        return (r.returncode == 0, (r.stdout + r.stderr).replace("\r", ""))
+
+    def _fastboot(self, *args, timeout=120):
+        if self.fastboot_runner is not None:
+            return self.fastboot_runner(list(args))
+        p = self.env.fastboot()
+        if p is None:
+            return (False, "")
+        try:
+            r = subprocess.run([str(p)] + list(args), capture_output=True, text=True, timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired):
+            return (False, "")
+        return (r.returncode == 0, (r.stdout + r.stderr).replace("\r", ""))
+
+    def _one_device(self, lister, label):
+        """The single device's serial, or "" when none yet, or raise Stop when more than one is present (a destructive
+        command must never land on the wrong device). `lister` returns (ready serials, total entries seen)."""
+        ready, total = lister()
+        if total > 1 or (ready and total > len(ready)):
+            raise Stop(f"more than one device is connected in {label} mode, so none was touched; unplug every device "
+                       "except the Go 7")
+        return ready[0] if len(ready) == 1 else ""
+
+    def _adb_list(self):
+        ok, out = self._adb("devices")
+        if not ok:
+            return [], 0
+        lines = [l for l in out.splitlines()[1:] if l.strip() and not l.startswith("*")]
+        return [l.split("\t")[0] for l in lines if l.endswith("\tdevice")], len(lines)
+
+    def _fastboot_list(self):
+        ok, out = self._fastboot("devices")
+        if not ok:
+            return [], 0
+        lines = [l for l in out.splitlines() if l.strip()]
+        return [l.split("\t")[0] for l in lines if l.split("\t")[-1].strip() == "fastboot"], len(lines)
+
+    def _nothing_else_connected(self):
+        """While the Go 7 is in EDL mode neither adb nor fastboot can see it, so whatever they list now is some other
+        device. Asked before the first write: with nothing else there, the device that comes up afterwards is this one."""
+        for run, args, skip, label in ((self._adb, ("devices",), 1, "adb"), (self._fastboot, ("devices",), 0, "fastboot")):
+            ok, out = run(*args)
+            if not ok:
+                raise Stop(f"{label} could not list the connected devices; nothing was changed")
+            if [l for l in out.splitlines()[skip:] if l.strip() and not l.startswith("*")]:
+                raise Stop(f"another device is connected to this computer ({label} lists it). Unplug every phone and tablet "
+                           "except the Go 7, close Android emulators, and run Unlock again; nothing was changed")
+
+    def _wait_adb_serial(self):
+        self.ui.info(UNLOCK_ADB_HINT)
+        end = time.time() + self.ADB_WAIT
+        warned = False
+        while time.time() < end:
+            serial = self._one_device(self._adb_list, "adb")
+            if serial:
+                return serial
+            if not warned and self._adb_list()[1]:
+                self.ui.info("the tablet is asking to allow this computer: tap Allow (and 'Always allow') on the tablet")
+                warned = True
+            self.sleep(3)
+        return ""
+
+    def _wait_fastboot_serial(self):
+        """The one device in fastboot, and only with a serial that is this tablet's: the one its storage chip gives, or the
+        one it had in Android. Any other serial is another device, and it is never unlocked or erased."""
+        end = time.time() + self.FASTBOOT_WAIT
+        while self.serials and time.time() < end:
+            ready, total = self._fastboot_list()
+            if total > 1:
+                raise Stop("more than one device is in fastboot mode; nothing was unlocked or erased. Unplug every device "
+                           "except the Go 7")
+            if len(ready) == 1:
+                if ready[0] in self.serials:
+                    return ready[0]
+                if "permission" in ready[0].lower():     # Linux lists a device it may not open as "no permissions; see ..."
+                    raise Stop("a device is in fastboot mode, but this computer is not allowed to use it (USB permission, "
+                               "Linux); nothing was unlocked or erased. Allow it, or start the installer with sudo, next time")
+                raise Stop("the device in fastboot mode does not have this tablet's serial number, so it is not taken for "
+                           "the Go 7; nothing was unlocked or erased")
+            self.sleep(3)
+        return ""
+
+    def _is_go7(self, serial):
+        """A Boox Go 7, by the brand and model in its vendor part (Boox's own, kept under BookedOS too): exactly "Onyx" and
+        "Go7", as the firmware has them. Another Boox model is not one, and a query that failed is no identity."""
+        def prop(name):
+            ok, out = self._adb("-s", serial, "shell", "getprop", name)
+            return "".join(c for c in out.lower() if c.isalnum()) if ok else ""
+        return prop("ro.product.vendor.brand") == "onyx" and prop("ro.product.vendor.model") == "go7"
+
+    def _fb_confirm(self, fb):
+        """fastboot says BOTH documented locks are open: each flag exactly once, and true. A call that failed, a flag
+        that is missing, repeated or anything else is not a confirmed unlock, and userdata is not erased on it."""
+        ok, info = self._fastboot("-s", fb, "oem", "device-info")
+        self.ui.log("fastboot device-info:\n" + info)
+        said = {"": [], "critical ": []}
+        for line in info.lower().splitlines():
+            m = re.fullmatch(r"\s*(?:\(bootloader\))?\s*device (critical )?unlocked:\s*(.*?)\s*", line)
+            if m:
+                said[m.group(1) or ""].append(m.group(2))
+        return ok and all(v == ["true"] for v in said.values())
+
+    def _fb_reboot(self, fb):
+        """Ask for a restart, and the words for what is known of it: that it was asked for, never that it happened. A
+        command that failed may still have been taken (the tablet leaves USB as it restarts)."""
+        if self._fastboot("-s", fb, "reboot")[0]:
+            return "The tablet was sent the restart command."
+        self.done.append("no_restart")
+        return ("The tablet did not confirm the restart command: if it does not start by itself, hold its POWER button about "
+                "20 seconds.")
+
+    def _preflight_tools(self):
+        """adb and fastboot are both present AND actually run before a single byte is written, so a computer with a
+        stale, non-executable or dependency-broken tool cannot flash the bootloader and then fail to finish the unlock."""
+        import bookedos
+        if self.adb_runner is None and (self.env.adb() or self.env.fetch_adb()) is None:
+            raise bookedos.Abort("adb is needed to unlock the tablet and is not available; nothing was changed")
+        if self.fastboot_runner is None and self.env.fastboot() is None:
+            raise bookedos.Abort("fastboot is needed to unlock the tablet and is not available; nothing was changed")
+        if not self._adb("version")[0]:
+            raise bookedos.Abort("adb is present but could not run; nothing was changed")
+        if not self._fastboot("--version")[0]:
+            raise bookedos.Abort("fastboot is present but could not run (it may lack permission or a dependency); "
+                                 "nothing was changed")
+
+    def _tell_safe(self, msg, bad=True):
+        """Say one line even if the screen's own logging is what failed: the backup recovery pointer must reach the
+        owner on a plain path (stderr) when the UI raises."""
+        try:
+            (self.ui.bad if bad else self.ui.info)(msg)
+        except Exception:  # noqa: BLE001
+            try:
+                print("[installer] " + msg, file=sys.stderr)
+            except Exception:  # noqa: BLE001
+                pass
+
+    # ---- the job ----
+    def run(self):
+        import bookedos
+        try:
+            self._run()
+        except bookedos.Abort as e:          # a clean stop before or without writing
+            self._tell_safe(str(e))
+        except KeyboardInterrupt:
+            self._tell_safe("stopped in the middle of writing the bootloader" if self.wrote else "stopped")
+        except (Stop, sessmod.SessionLost, sessmod.SessionError) as e:
+            self._tell_safe(str(e) or type(e).__name__)
+            try:
+                note_loss(self.ui, self.env, self.inst.s, getattr(self, "opened", None), e)
+            except Exception:  # noqa: BLE001
+                pass
+        except Exception as e:  # noqa: BLE001 whatever went wrong, the tablet is not left in a running loader
+            try:
+                explain(self.ui, e)
+                note_loss(self.ui, self.env, self.inst.s, getattr(self, "opened", None), e)
+            except Exception:  # noqa: BLE001
+                self._tell_safe(f"unlock stopped: {e}")
+        finally:
+            try:
+                self._close_session()
+            except Exception as e:  # noqa: BLE001
+                self._tell_safe(f"the connection did not close cleanly ({e})")
+            finally:
+                self._wrapup()               # whatever happened while closing, the owner is told the way back
+        return "unlocked" if (self.wiped_ok and not self.restore_failed) else ""
+
+    def _close_session(self):
+        if self.inst.s is None:
+            return
+        if self.wrote or self.held or not self.cleared:    # must not start: partly written, or not known to be whole
+            if not hold(self.inst):
+                self._tell_safe("the tablet was not restarted and may still be in flashing mode. Do not start it: put it "
+                                "back into EDL mode with the cable before the next step")
+            elif not self.wrote and not self.swapped:    # the swapped tablet's own words already say where it waits
+                self._tell_safe("The tablet was NOT restarted: it is not known whether it is partly written. Start again.")
+            return
+        s, self.inst.s = self.inst.s, None
+        waiting = False if s.lost else command_waiting(s, HARMLESS)
+        if waiting is False and self.saw_command:
+            waiting = True                   # seen earlier this run: one later read that says otherwise does not undo it
+        if waiting is False and self.misc_unsure:
+            waiting = None                   # misc read two ways earlier this run: a command cannot be ruled out
+        if waiting is not False:             # a recovery command would run at a normal restart: do not restart
+            if "flashed" in self.done:
+                self._tell_safe("The tablet was NOT restarted: a command for its recovery system is waiting (a factory reset, "
+                                "for example), or that could not be ruled out, and it runs at the next start. To start the "
+                                "tablet anyway, hold its POWER button about 20 seconds.")
+            else:
+                try:
+                    not_restarted(self.ui, waiting)
+                except Exception:  # noqa: BLE001
+                    self._tell_safe("the tablet was not restarted; hold its POWER button about 20 seconds to start it", bad=False)
+            s.close()
+        elif s.lost or not s.reset():
+            s.close()
+            self._tell_safe("If the tablet does not restart by itself, hold its POWER button about 20 seconds.", bad=False)
+
+    def _run(self):
+        import bookedos
+        ui = self.ui
+        ui.head("Unlock the bootloader (advanced)")
+        for line in UNLOCK_INTRO:
+            ui.say(line)
+        # The modified bootloader is checked BEFORE the tablet is touched: a missing or wrong image strands nothing.
+        img = bookedos.resolve_unlock_abl(ui, self.image_dir, fetch=self.fetch)
+        self._preflight_tools()
+        if not ui.confirm_word("UNLOCK", "erase this tablet and try to unlock its bootloader"):
+            ui.info("nothing was changed")
+            return
+
+        # Phase 1 (EDL): confirm the unit, refuse a partly-written tablet or a waiting command, back up, then write.
+        if not self.edl.wait():
+            raise Stop("no EDL connection")
+        self.inst.s = self.inst._open()
+        self.opened = time.time()
+        s = self.inst.s
+        self.unit = s.unit
+        ui.ok(f"connected (unit {diag.scrub(s.unit)})")
+        try:
+            left = outstanding(self.backups_root, s.unit)
+        except OSError as e:
+            self.held = True                 # cannot tell if whole: hold in EDL, never restart
+            raise Stop(f"the backups folder {self.backups_root} could not be read ({e}); it is not known whether this "
+                       "tablet is partly written, so it was held in EDL. Start again")
+        except BaseException:
+            self.held = True                 # a stop or any failure while looking, as in Install
+            raise
+        if left is not None:
+            self.wrote = True                # must not start, whatever happens from here on: hold in EDL
+            raise Stop(f"this tablet is partly written (backup {mark_shown(left)}); choose Restore and pick that backup before "
+                       "unlocking")
+        self.cleared = True                  # only here: the look ended and this unit has no unfinished mark
+        if sent_mismatch(self.edl, s.unit):
+            self.held = True                 # a different tablet arrived: hold it in EDL, never restart it (round 5,
+            #                                  finding 1: with cleared already true, the stop otherwise restarted it)
+            self.swapped = True
+            raise Stop(swapped_words("Unlock"))
+        disk = s.disk
+        if not disk:
+            raise Stop("the tablet did not report its storage size")
+        gpt = gptcheck.read_gpt(s.read, disk)
+        # The modified bootloader is for a Go 7 only. The kit's signed profile holds its exact partition table, the one
+        # Install checks too: any other device stops here.
+        try:
+            gptcheck.check_layout(gpt, _profile(self.image_dir, self.keys, self.maintainer_keys, s.unit)["layout"])
+        except gptcheck.GptError as e:
+            raise Stop(f"this does not look like a Boox Go 7 ({e}); nothing was changed")
+        dv = gpt["by_name"].get("devinfo")
+        blob = s.read(dv["offset"], 4096) if dv else b""
+        ui.log(f"lock state: devinfo starts with {blob[:20].hex()} ({lock_words(blob)})")
+        state = devinfo_unlocked(blob)
+        if state is None:
+            raise Stop("this tablet's bootloader lock state could not be read (devinfo starts with "
+                       f"{blob[:16].hex() or 'nothing'}); nothing was changed")
+        if state is True:
+            self.done.append("already")
+            ui.ok("this tablet's bootloader is already unlocked; there is nothing to unlock")
+            return                           # _close_session restarts it (or not, if a command waits)
+        waiting = command_waiting(s, HARMLESS)
+        if waiting is not False:             # True or None: a restart into Android for fastboot could run it
+            self.saw_command = True
+            raise Stop("a command for the tablet's recovery system is waiting on it (a factory reset, for example), or "
+                       "its misc could not be read; nothing was changed. Clear it from the tablet, then run Unlock again")
+        self._nothing_else_connected()       # before the long backup, and again right before the first write
+        slots = {}
+        for name in bookedos.UNLOCK_ABL_NAMES:
+            e = gpt["by_name"].get(name)
+            if not e:
+                raise Stop(f"this tablet's partition table has no {name}; nothing was changed")
+            if e["size"] < len(img):
+                raise Stop(f"{name} is smaller than the modified bootloader; nothing was changed")
+            slots[name] = (e["offset"], e["size"])
+        room_for_backup(ui, s, disk, self.backups_root)
+        dest = self.backups_root / time.strftime("%Y-%m-%d_%H%M%S-go7-whole-unlock")
+        ui.info("backing up the whole tablet first (the way back if anything goes wrong) ...")
+        t0 = time.time()
+        takecapture.take(s, dest, disk, self.tool,
+                         progress=lambda i, n, left: ui.progress(f"backup: part {i} of {n}, about {left} min left"))
+        ui.progress_end()
+        self.backup = dest
+        ui.ok(f"backup complete and checked: {dest} ({int((time.time() - t0) / 60)} min)")
+        try:                                 # the backup is unverified until it reopens: a backup that cannot even be
+            cap = capmod.Capture(dest)       # reopened here is never named as the way back (review round 5, finding 7)
+            kept = cap.read(dv["offset"], 4096)
+        except Exception as e:  # noqa: BLE001
+            self.backup_bad = True
+            raise Stop(f"the backup just made could not be reopened to check it ({e}); nothing was written")
+        if kept != blob:                     # one of the two reads is wrong: neither the lock state nor the backup is sure
+            self.backup_bad = True           # first: a failing log must not leave this backup recommended
+            ui.log(f"lock state in the backup: devinfo starts with {kept[:20].hex()} ({lock_words(kept)})")
+            raise Stop("the bootloader's lock state did not read the same twice (at the start and in the backup); nothing "
+                       "was written")
+        # After the long backup, look at misc once more right before the first write: a recovery command may have been
+        # set since the first look, and the captured misc must match the live one, as Install checks (round 5, finding 5).
+        misc_e = gpt["by_name"].get("misc")
+        if misc_e:
+            try:                             # the backup's side on its own: a backup that cannot be read here is never
+                kept_misc = cap.read(misc_e["offset"], misc_e["size"])     # named as the way back (review 2026-12-25)
+            except Exception as e:  # noqa: BLE001
+                self.backup_bad = True
+                raise Stop(f"the backup just made could not be read to check it ({e}); nothing was written")
+            if s.read(misc_e["offset"], misc_e["size"]) != kept_misc:
+                # one of the two reads is wrong: the backup is not sure, and a command cannot be ruled out on the tablet,
+                # so it is not restarted. No command was SEEN, and the closing words do not say one was.
+                self.backup_bad = self.misc_unsure = True
+                raise Stop("misc did not read the same as in the backup; nothing was written")
+            now = command_waiting(s, HARMLESS)
+            if now is not False:
+                self.saw_command, self.misc_unsure = now is True, now is None
+                raise Stop("a command for the tablet's recovery system is now waiting (a factory reset, for example), or "
+                           "its misc could not be read; nothing was written. Clear it from the tablet, then run Unlock again")
+        self._nothing_else_connected()
+        for name, (off, size) in slots.items():
+            ui.info(f"writing the modified bootloader to {name} ...")
+            if not self.marked:              # the mark goes right before the first byte, after the fallible screen call,
+                mark_unfinished(dest, s.unit)  # so a console failure before any write leaves nothing marked (finding 6)
+                self.marked = True
+            self.wrote = True
+            s.program(off, img)
+            if s.read(off, len(img)) != img:
+                raise Stop(f"{name} did not read back as written; choose Restore and pick {dest.name} to put it back")
+            ui.ok(f"{name}: written and read back")
+        self.done.append("flashed")
+        ui.info("restarting the tablet out of EDL so it can be unlocked over fastboot ...")
+        self.inst.s, self.wrote = None, False   # the write is done and read back; the tablet now drives itself
+        if not s.reset():
+            ui.warn("the tablet did not confirm the restart command: if it does not start by itself, hold its POWER button "
+                    "about 20 seconds")
+
+        # Phase 2 (adb): exactly one device, it must be a Go 7, and the reboot command must be accepted.
+        ui.info("waiting for the tablet to start so it can be told to enter the bootloader ...")
+        serial = self._wait_adb_serial()
+        if not serial:
+            self.done.append("no_adb")
+            raise Stop("the tablet did not come back on USB after the bootloader was written (is USB debug mode on?)")
+        if not self._is_go7(serial):
+            self.done.append("no_adb")
+            raise Stop("the one device on USB is not a Boox Go 7; nothing more was done. Unplug other devices")
+        own = board_serial(self.unit)
+        if serial != own and not ui.yes("The Go 7 that started does not show the serial number expected of the tablet that was "
+                                        "just written. Is it the ONLY device connected, and the same tablet? It will be ERASED",
+                                        default="n"):
+            self.done.append("no_adb")
+            raise Stop("nothing more was done to the Go 7 on USB. Unplug other devices")
+        self.serials = {serial, own} - {""}
+        okr, _ = self._adb("-s", serial, "reboot", "bootloader")
+        if not okr:
+            # a lost or refused acknowledgement is not proof the command did nothing: the tablet may leave USB as it
+            # enters the bootloader. Say it is unconfirmed and wait for fastboot anyway (review round 5, finding 9).
+            ui.warn("the tablet did not confirm the command to enter the bootloader; it may still have done so. Waiting "
+                    "for fastboot mode ...")
+
+        # Phase 3 (fastboot): this tablet, by serial; every result checked.
+        ui.info("waiting for fastboot mode (the tablet's screen may stay blank) ...")
+        fb = self._wait_fastboot_serial()
+        if not fb:
+            self.done.append("no_fastboot")
+            raise Stop("the tablet did not reach fastboot mode" + ("" if okr else " (the command to enter it was not "
+                       "confirmed, so whether the tablet tried is not known)") + ". " + FASTBOOT_UNSEEN)
+        ui.info("unlocking over fastboot ...")
+        for what in ("unlock", "unlock_critical"):
+            # logged, not decisive: it also fails on a lock that is already open. device-info decides, right below.
+            ok, out = self._fastboot("-s", fb, "flashing", what)
+            ui.log(f"fastboot flashing {what}: {'ok' if ok else 'FAILED'} {out.strip()}")
+        if not self._fb_confirm(fb):
+            self.done.append("unlock_refused")
+            raise Stop("fastboot did not confirm the bootloader unlocked (both the ordinary and the critical lock) after "
+                       f"the unlock command, so this installer did not erase personal data. Whether the locks opened, and "
+                       f"whether the tablet erased itself with them, is not known. {self._fb_reboot(fb)}")
+        self.done.append("unlocked")
+        ui.ok("fastboot reports the bootloader unlocked")
+        ui.info("erasing personal data (the unlock requires it) ...")
+        # Unlocked and wiped, the tablet is whole, with the modified bootloader too: its unfinished mark goes at once, and
+        # goes however the rest ends (a stop, a failing screen, a refusal, another tablet, a lost connection), unless
+        # writing the original bootloader back BEGAN and did not finish.
+        try:
+            erased, _ = self._fastboot("-s", fb, "erase", "userdata")
+            if not erased:
+                raise Stop("the bootloader was unlocked but erasing personal data was not confirmed. " + self._fb_reboot(fb))
+            self.wiped_ok = True
+            self.done.append("wiped")
+            self._clear_mark()
+            ui.ok(f"unlock complete. {self._fb_reboot(fb)} If its screen stays blank, hold its POWER button about 20 seconds")
+
+            # Phase 4 (optional): put the original bootloader back from the verified backup, same tablet only.
+            ui.info("Next you can put the original bootloader back. Erasing the tablet normally turns USB debug mode off, so for "
+                    "this: let the tablet start, go through its first setup, turn USB debug mode on again (Apps, the menu "
+                    "with three lines, App Management) and allow this computer. Answer y only when that is done, or n to "
+                    "leave the modified bootloader in place.")
+            if ui.yes("Put the original bootloader back now from the backup (USB debug mode is on again)?", default="n"):
+                self._restore_abl()
+        finally:
+            if self.wiped_ok and not self.restore_failed:
+                self._clear_mark()
+
+    def _clear_mark(self):
+        if self.marked and self.backup is not None:
+            try:
+                txlog.remove(Path(self.backup) / Recover.UNFINISHED)      # one that is not there is fine
+                self.marked = False
+            except txlog.DurabilityError:    # Windows: the file is gone, only its folder's flush was refused. Until
+                self.marked = False          # 2026-12-25 this went past the restart command that follows the clearing
+            except OSError as e:
+                self.ui.warn(f"could not clear the partly-written mark on {self.backup} ({e}); delete it by hand or "
+                             "Install and Back up will ask for a Restore")
+
+    def _restore_abl(self):
+        """True when the original bootloader is back and read back. False when nothing was written for it."""
+        import bookedos
+        ui = self.ui
+        stays = "The original bootloader was not put back; the tablet stays unlocked with the modified one."
+        if self.backup is None:
+            return False
+        ui.info("checking the backup's files before restoring the bootloader ...")
+        try:
+            cap = capmod.Capture(self.backup)
+            m = cap.m
+            if (m.get("capture") or {}).get("coherence") != 2 or (m.get("device_id") or {}).get("emmc", "") != self.unit:
+                raise Stop("it is not a finished backup of this tablet")
+            want = {n: (x["offset"], x["size"]) for n, x in m["gpt"].items()}
+            takecapture.reopen_check(self.backup, progress=lambda k, n: ui.progress(f"backup file {k} of {n}"))
+            data = {n: cap.read(*want[n]) for n in bookedos.UNLOCK_ABL_NAMES}    # both whole partitions, before any write
+        except Exception as e:  # noqa: BLE001 whatever is wrong with it, this backup is not written back
+            self.backup_bad = True
+            ui.progress_end()
+            ui.bad(f"the backup {self.backup} cannot be used ({e}). {stays} Do not count on this backup: make a new one.")
+            return False
+        ui.progress_end()
+        ui.info("waiting for the tablet to start so it can be sent back into EDL ...")
+        serial = self._wait_adb_serial()
+        if not serial:
+            ui.warn(f"the tablet did not come back on USB (is USB debug mode on?). {stays}")
+            return False
+        if serial not in self.serials:
+            ui.warn(f"the device on USB does not have this tablet's serial number. {stays}")
+            return False
+        if not self._adb("-s", serial, "reboot", "edl")[0]:
+            # a lost or refused acknowledgement is not proof it did nothing; wait for EDL mode anyway (round 5, finding 9)
+            ui.warn("the tablet did not confirm the command to enter EDL mode; it may still have done so.")
+        if not self.edl.wait(timeout=self.EDL_RETURN_WAIT, switch=False):    # this tablet was sent: no other is sent after it
+            ui.warn(f"the tablet did not return in EDL mode. {stays}")
+            return False
+        s = self.inst.s = self.inst._open(self.unit)     # the SAME tablet only; a different unit is refused
+        self.opened = time.time()
+        if s.disk != m["disk_bytes"]:
+            self.backup_bad = True                   # Restore refuses it for the same reason
+            ui.warn(f"the tablet's storage is not the size the backup says. {stays}")
+            return False
+        live = {e["name"]: (e["offset"], e["size"]) for e in gptcheck.read_gpt(s.read, m["disk_bytes"])["entries"]}
+        if live != want:                             # the whole table, as Restore asks for (and it refuses it too)
+            self.backup_bad = True
+            ui.warn(f"the tablet's partition table differs from the backup's. {stays}")
+            return False
+        if command_waiting(s, HARMLESS) is not False:      # set since the unlock: the restart below would run it
+            self.saw_command = True
+            ui.warn(f"a command for the tablet's recovery system is waiting, or that could not be ruled out. {stays}")
+            return False
+        self.marked = True                           # first: a stop right after the mark is made still clears it
+        mark_unfinished(self.backup, self.unit)      # the unlock's own was cleared after the wipe
+        self.restore_failed = True                   # true until every slot is back and read back
+        for name in bookedos.UNLOCK_ABL_NAMES:
+            self.wrote = True
+            s.program(want[name][0], data[name])
+            if s.read(want[name][0], len(data[name])) != data[name]:
+                raise Stop(f"{name} did not read back as the original")
+            ui.ok(f"{name}: original put back and read back")
+        self.restore_failed = False
+        self.done.append("restored")
+        self.inst.s, self.wrote = None, False
+        if s.reset():
+            ui.ok("the original bootloader is back; the tablet was sent the restart command")
+        else:
+            self.done.append("no_restart")
+            ui.warn("the original bootloader is back, but the tablet did not confirm the restart command: if it does "
+                    "not start by itself, hold its POWER button about 20 seconds")
+        return True
+
+    def _wrapup(self):
+        """The last words, each on its own so that a failing screen or log cannot take the way back with it. They say
+        the same as the unfinished mark: while it is set only Restore is offered, once it is gone Install is."""
+        import bookedos
+        if self.done:
+            self._tell_safe("what this run did: " + "; ".join(bookedos.UNLOCK_REASONS.get(k, k) for k in self.done), bad=False)
+        if self.marked:
+            if self.restore_failed:          # the original bootloader's writing began and did not finish: genuinely part way
+                self._tell_safe("The original bootloader may be only partly written. Do NOT start the tablet.")
+                if self.backup_bad:
+                    self._tell_safe(f"The backup {self.backup} cannot be used for a Restore; this tablet may need an EDL recovery cable.")
+                elif self.backup:
+                    self._tell_safe(f"Choose Restore and pick {self.backup}: it puts the whole tablet back as it was before "
+                                    "this run, which also locks the bootloader again.")
+                return
+            if self.backup_bad:              # nothing is half written then: only the mark could not be removed
+                self._tell_safe(f"The backup {self.backup} still says the tablet is partly written, and it cannot be used for a "
+                                f"Restore. Delete the file {Recover.UNFINISHED} in it by hand, and make a new backup.")
+                return
+            if self.wiped_ok:                # unlocked and whole; only a stale mark could not be removed. A Restore now
+                #                              would put the original LOCKED bootloader back, undoing the unlock (round 5, finding 8)
+                self._tell_safe(f"The tablet is unlocked and complete. A leftover {Recover.UNFINISHED} file in {self.backup} could "
+                                "not be removed; delete it by hand so Install and Back up do not offer a Restore. Do NOT choose "
+                                "Restore: it would lock the bootloader again and bring the old data back.", bad=False)
+                return
+            back = (f"Choose Restore and pick {self.backup}: it puts the whole tablet back as it was before this run (the "
+                    "original bootloader, its lock and the personal data)")
+            if "unlocked" in self.done:      # the locks are open, the erase is not confirmed (review 2026-12-25)
+                self._tell_safe("The bootloader was unlocked, but the erase of personal data was not confirmed, so this tablet "
+                                "counts as partly written: Install, Back up and Unlock ask for a Restore first. "
+                                f"{back}. That LOCKS the bootloader again; run Unlock again after it.")
+            elif "flashed" in self.done:     # the modified bootloader is on it, whole otherwise
+                self._tell_safe("The modified bootloader is on this tablet and the unlock did not finish, so it counts as "
+                                "partly written: Install, Back up and Unlock ask for a Restore first, whether or not the tablet "
+                                f"starts. {back}. Then run Unlock again.")
+            else:
+                self._tell_safe(f"This tablet is partly written. Do not start it. {back}.")
+            return
+        if self.wiped_ok:
+            self._tell_safe("When the tablet has started, run Install to put BookedOS on it.", bad=False)
+        if self.backup and not self.backup_bad:
+            self._tell_safe(f"The whole-tablet backup is {self.backup}. If the tablet does not start, choose Restore and pick it.",
+                            bad=False)
 
 # helpers that live in bookedos.py; imported lazily so this module stays importable on its own in tests
 def devinfo_unlocked(blob: bytes):

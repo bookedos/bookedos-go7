@@ -5,9 +5,10 @@ The installer backs up the whole device first, so you can always go back.
 
 ## What you need
 
-- A Boox Go 7 (the 7-inch Go 7, second generation). There is nothing to unlock by hand: the installer reads the
-  bootloader's lock state before it writes anything. Go 7s have shipped both unlocked and locked; on a locked one it
-  stops and changes nothing.
+- A Boox Go 7 (the 7-inch Go 7, second generation). The installer reads the bootloader's lock state before
+  it writes anything. Go 7s have shipped both unlocked and locked; on a locked one Install stops and changes nothing.
+  Installer 3.23 has a separate, advanced menu choice that tries to unlock a locked one: see
+  [A locked Go 7](#a-locked-go-7).
 - A USB-C cable. An EDL cable (a USB-C cable with a small button or switch) is only needed if the device does
   not start or USB debugging cannot be turned on.
 - A computer with macOS, Windows or Linux, plugged in, with room for the backup: usually 5 to 10 GB, more on a full device. Keep the
@@ -71,6 +72,21 @@ Choose **Install BookedOS** and type `INSTALL`. That is the last question. It th
 Your personal data is erased from the device; the backup keeps it. Keep the backup somewhere safe: it is your way
 back, stock firmware and factory calibration included. (The menu also has each step on its own: Back up the device,
 then Upgrade to BookedOS, step by step.)
+
+## A locked Go 7
+
+Only for a Go 7 whose bootloader is locked and refuses the ordinary `fastboot flashing unlock`. The menu's **Unlock the
+bootloader (advanced, erases the tablet)** follows a method a Go 7 owner published. It backs up the whole device, writes
+a modified bootloader over the cable, unlocks over fastboot and erases all personal data, then offers to put the
+original bootloader back.
+
+- It has **not been tested on a locked Go 7** by BookedOS, only on simulated ones. You do it at your own risk: writing
+  a bootloader can leave a device that does not start.
+- The modified bootloader was made by someone else, for another Boox model. It is not in the installer: you are asked
+  before it is fetched, and it is used only if its checksum matches.
+- The computer must be able to see the device in fastboot mode, and the installer cannot test that beforehand. If it
+  cannot, the way back is a full Restore of the backup.
+- Restoring the backup later locks the bootloader again.
 
 ## 4. First start
 

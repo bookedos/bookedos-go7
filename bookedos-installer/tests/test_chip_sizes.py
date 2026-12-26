@@ -92,6 +92,8 @@ class LockState(unittest.TestCase):
         job = anyfw.Install.__new__(anyfw.Install)
         job.ui = mock.MagicMock()
         job.edl = mock.MagicMock()
+        job.edl.sent_serial = ""        # a real Edl sends nothing by default; no swapped-tablet refusal here
+        job.mark_roots = [Path("unused")]
         job.image_dir = job.backups_root = Path("unused")
         job.keys, job.maintainer_keys = {}, {}
         session = mock.MagicMock(disk=1 << 30, unit="1:2")

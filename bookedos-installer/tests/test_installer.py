@@ -816,7 +816,7 @@ class EndToEnd(unittest.TestCase):
                         "3", "1", "RESTORE",  # restore it (nothing differs, so no word is needed; the extra one is unused)
                         "4", "1",            # heal
                         "5", "UPGRADE",      # upgrade, step by step
-                        "6"])
+                        "7"])                # quit (7th now that "Send a note" sits before it)
         out = io.StringIO()
         real_input, real_stdout = builtins.input, sys.stdout
 

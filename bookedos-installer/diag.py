@@ -30,7 +30,9 @@ def home_forms() -> list:
 _SERIALS = [
     (re.compile(r"\b(\d{1,3}):(\d{6,10})\b"), lambda m: f"{m[1]}:...{m[2][-3:]}"),                    # a unit: maker:serial
     (re.compile(r"(?i)(serial(?:[ _]?num(?:ber)?)?[\"']?\s*[:=]\s*[\"']?)(0x)?[0-9a-f]{5,}(\s*\(0x[0-9a-f]+\))?"), r"\1..."),
-    (re.compile(r"(?i)(/Users|/home|[A-Z]:\\Users)([/\\])[^/\\\s\"']+"), r"\1\2..."),
+    # a user's folder: a name with spaces in it up to the next separator ("C:\\Users\\Jane Doe\\Desktop" kept " Doe" until
+    # 2026-12-25), else one word
+    (re.compile(r"(?i)(/Users|/home|[A-Z]:\\Users)([/\\])(?:[^/\\\r\n\"']+(?=[/\\])|[^/\\\s\"']+)"), r"\1\2..."),
 ]
 
 

@@ -93,6 +93,16 @@ shows the menu.
    runs the Onyx firmware, from the system slot, that BookedOS was built for. Type `UPGRADE`
    when asked. Afterwards it watches BookedOS start.
 
+Two more choices:
+
+- **Unlock the bootloader (advanced, erases the tablet).** Only for a Go 7 that is locked and refuses the
+  ordinary unlock command. It backs up the whole device, writes a modified bootloader made by someone else for
+  another Boox model (fetched only after asking, used only if its checksum matches), unlocks over
+  fastboot and erases all personal data. It has not been tested on a locked Go 7, only on simulated ones: it can
+  leave a device that does not start, and you do it at your own risk.
+- **Send a note to BookedOS.** A bug, a question, anything. It sends only what you type and the installer's
+  version. Leave a GitHub or Reddit username or an email address if you want an answer.
+
 If the connection drops in the middle of a job (cable bumped, computer asleep), the installer
 says so; do the cable steps again and it carries on where it stopped, after checking it is
 the same device. Ctrl+C stops a job; the installer says what state the device is in.

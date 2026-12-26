@@ -10,6 +10,9 @@ the next one of its kind, and for each refusal the tablet must be untouched.
 
     python3 -m unittest tests.test_release_gate -v
 """
+import contextlib
+import hashlib
+import os
 import shutil
 import sys
 import json
@@ -525,9 +528,13 @@ class OnlyWhatIsSafeIsWritten(Gate):
     def test_a_locked_bootloader(self):
         self.refused(*S.stock("_a", unlocked=0), "_a", "bootloader is locked")
 
-    def test_a_locked_bootloader_is_told_what_the_installer_will_not_do(self):
+    def test_a_locked_bootloader_is_told_what_install_does_not_do_and_how_to_unlock(self):
+        # Install itself never unlocks and changes nothing on a locked tablet; since installer 3.23 it points the owner
+        # at the advanced "Unlock the bootloader" menu step rather than saying it cannot be done here.
         ui = self.refused(*S.stock("_a", unlocked=0), "_a", "bootloader is locked")
-        self.assertIn("never unlocks a bootloader", "\n".join(ui.lines))
+        lines = "\n".join(ui.lines)
+        self.assertIn("BookedOS did not change anything", lines)
+        self.assertIn("'Unlock the bootloader'", lines)
 
     def test_an_unlock_without_the_critical_flag_installs(self):
         """A user's Go 7 (2026-12-09): devinfo 01 00 after its owner's unlock; the install ran and BookedOS started."""
@@ -1049,6 +1056,1347 @@ class FieldReports(unittest.TestCase):
         shipped = {"abl", "boot", "dtbo", "modem", "recovery", "vbmeta_system", "xbl"}      # Boox's 4.3.1 package
         self.assertFalse(differ & shipped)
         self.assertEqual((theirs["vendor"], theirs["odm"]), (ours["vendor"], ours["odm"]))
+
+
+class UnlockBootloader(Gate):
+    """Menu "Unlock the bootloader" (installer 3.23). The fastboot phase cannot run on a pretend device, so an injected
+    adb/fastboot pair (each returning (ok, output), the shape the real runners use) stands in for the tablet. What is
+    real here: the checksum gate on the modified bootloader, the typed-confirm gate, the mandatory whole-tablet backup,
+    the EDL writes to both abl slots and their read-back, the unfinished-marker lifecycle, refusing to act unless exactly
+    one Go 7 is present and targeting it by serial, honest reporting of the fastboot outcomes, and restoring from the
+    verified backup at the backed-up offsets."""
+
+    ABL = b"ABLMOD!!" + bytes(8192 - 8)        # a stand-in modified bootloader (the sim's abl partition is 16 KiB)
+    MARK = anyfw.Recover.UNFINISHED
+    SER = "fcde41b2"                           # the pretend tablet's storage serial, 4242424242, as the bootloader shows it
+
+    def setUp(self):
+        super().setUp()
+        pin = mock.patch.multiple("bookedos", UNLOCK_ABL_SHA256=hashlib.sha256(self.ABL).hexdigest(),
+                                  UNLOCK_ABL_SIZE=len(self.ABL))
+        pin.start()
+        self.addCleanup(pin.stop)
+
+    INFO = "(bootloader) Device unlocked: {}\n(bootloader) Device critical unlocked: {}\nOKAY\n"
+
+    def runners(self, sess, present="one", brand="Onyx", model="Go7", brand_ok=True, unlocked="true", critical="true",
+                info=None, erase_ok=True, reboot_ok=True, fb_reboot_ok=True, info_ok=True, fb_runnable=True, fb_serial=SER,
+                adb_serial=SER, reboot_lost=False, edl_ack_ok=True,
+                fb_two=False, others=lambda tool, asked: "", list_ok=True, on_edl=lambda: None):
+        """A fake tablet for the adb/fastboot phases, tied to the pretend one: nothing is on adb while it is in EDL mode
+        (until its connection was restarted), and it is in fastboot only once adb has sent it there.
+        others(tool, asked): what else that tool lists, at its asked-th question. on_edl: runs at `adb reboot edl`."""
+        seen, asked = [], {"adb": 0, "fb": 0}
+        state = {"rebooted": False}
+
+        def listed(tool, mine):
+            asked[tool] += 1
+            return (list_ok, mine + others(tool, asked[tool]))
+
+        def adb(args):
+            seen.append(("adb", tuple(args)))
+            if args == ["version"]:
+                return (True, "Android Debug Bridge version 1.0.41\n")
+            if args == ["devices"]:
+                mine = adb_serial() if callable(adb_serial) else adb_serial
+                body = {"one": f"{mine}\tdevice\n", "none": "", "two": f"{mine}\tdevice\nSER2\tdevice\n"}[present]
+                return listed("adb", "List of devices attached\n" + (body if sess.resets else ""))
+            if args[:1] == ["-s"] and "shell" in args:
+                if not brand_ok:
+                    return (False, "error: device onyx Go7 offline\n")
+                return (True, {"ro.product.vendor.brand": brand, "ro.product.vendor.model": model}.get(args[-1], "") + "\n")
+            if args[:1] == ["-s"] and list(args[-2:]) == ["reboot", "bootloader"]:
+                state["rebooted"] = reboot_ok or reboot_lost      # reboot_lost: it went, only the answer did not arrive
+                return (reboot_ok, "" if reboot_ok else "error: closed\n")
+            if args[:1] == ["-s"] and list(args[-2:]) == ["reboot", "edl"]:
+                on_edl()
+                return (edl_ack_ok, "" if edl_ack_ok else "error: closed\n")
+            return (True, "")
+
+        def fb(args):
+            seen.append(("fb", tuple(args)))
+            rest = args[2:] if args[:1] == ["-s"] else args
+            if rest == ["--version"]:
+                return (fb_runnable, "fastboot version 34.0.5\n" if fb_runnable else "")
+            if rest == ["devices"]:
+                mine = ("A\tfastboot\nB\tfastboot\n" if fb_two else fb_serial + "\tfastboot\n") if state["rebooted"] else ""
+                return listed("fb", mine)
+            if rest == ["oem", "device-info"]:
+                return (info_ok, self.INFO.format(unlocked, critical) if info is None else info)
+            if rest[:1] == ["erase"]:
+                return (erase_ok, "OKAY\n" if erase_ok else "FAILED (remote: 'cannot erase')\n")
+            if rest == ["reboot"]:
+                return (fb_reboot_ok, "")
+            return (True, "OKAY\n")
+
+        return adb, fb, seen
+
+    def unlock(self, disk, where, fetch="pin", words=("UNLOCK",), yes_to=False, factory=None, sess=None, ui=None,
+               layout=None, signed_kit=False, edl=None, **runner):
+        if sess is None:
+            sess = S.Session(disk)
+        adb, fb, seen = self.runners(sess, **runner)
+        ui = ui or S.Ui(words=words, yes_to=yes_to)
+        getter = (lambda: self.ABL) if fetch == "pin" else fetch
+        u = anyfw.Unlock(S.Env(), ui, edl or S.Edl(), self.td / "image", self.td / "backups", None, "", 0, 0, "gate",
+                         session_factory=factory or S.connect(sess), adb_runner=adb, fastboot_runner=fb, fetch=getter,
+                         sleep=lambda *_: None, keys={KID: DER})
+        u.ADB_WAIT = u.FASTBOOT_WAIT = 0.2
+        layout = layout or {"disk_bytes": disk.size, "partitions": {n: list(v) for n, v in where.items()}}
+        if signed_kit:                       # the real signed profile, made as the release tool makes it
+            self.kit(where, disk.size)
+            got = u.run()
+        else:                                # the same table without the minutes of signing in every test
+            with mock.patch.object(anyfw, "_profile", return_value={"layout": layout}):
+                got = u.run()
+        self.seen = seen
+        self.fb_raw = [a for k, a in seen if k == "fb"]
+        self.fb_cmds = [a[2:] if a[:1] == ("-s",) else a for a in self.fb_raw]
+        return got, ui, sess, u
+
+    def nothing_written(self, sess, disk, before):
+        self.assertEqual(sess.writes, 0)
+        self.assertTrue(disk.same(before))
+        self.no_destructive_fastboot()
+        self.assertFalse(self.mark_in_backup())
+
+    def backups(self):
+        return list((self.td / "backups").glob("*-go7-whole-unlock"))
+
+    def mark_in_backup(self):
+        b = self.backups()
+        return bool(b) and (b[0] / self.MARK).exists()
+
+    def wrote_abl(self, disk, where):
+        return all(disk.read(where[n][0], len(self.ABL)) == self.ABL for n in ("abl_a", "abl_b"))
+
+    def no_destructive_fastboot(self):
+        for cmd in (("flashing", "unlock"), ("flashing", "unlock_critical"), ("erase", "userdata")):
+            self.assertNotIn(cmd, self.fb_cmds, f"{cmd} ran when it must not have")
+
+    def test_the_menu_item_gets_the_profile_keys(self):
+        """Without them the kit's signed profile is refused and every tablet would be turned away."""
+        import bookedos
+        (self.td / "image").mkdir()
+        (self.td / "image" / "manifest.json").write_text('{"layout": "any"}')
+        ui = mock.Mock(eof=False, trouble=[])
+        ui.pick.side_effect = lambda _, options: next(picks)(options)
+        picks = iter([lambda o: next(i for i, x in enumerate(o) if x.startswith("Unlock")), lambda o: o.index("Quit")])
+        with mock.patch.object(anyfw, "Unlock") as job:
+            job.return_value.run.return_value = "unlocked"
+            bookedos.menu(ui, types.SimpleNamespace(dry_run=False), None, self.td, self.td / "image")
+        self.assertEqual(job.call_count, 1)
+        self.assertEqual(job.call_args.kwargs["keys"], bookedos.profile_keys()[0])
+        self.assertTrue(job.call_args.kwargs["keys"])
+
+    # ---- the clean end to end ----
+    def test_locked_tablet_unlocks_end_to_end(self):
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where)
+        self.assertEqual(got, "unlocked", "\n".join(ui.lines[-15:]))
+        self.assertTrue(self.wrote_abl(disk, where))
+        self.assertEqual(u.done, ["flashed", "unlocked", "wiped"])
+        self.assertEqual(len(self.backups()), 1, "the whole-tablet backup was not taken before unlocking")
+        self.assertFalse(self.mark_in_backup(), "the partly-written mark was not cleared after a clean unlock")
+        for cmd in (("flashing", "unlock"), ("flashing", "unlock_critical"), ("erase", "userdata")):
+            self.assertIn(cmd, self.fb_cmds)
+
+    def test_every_destructive_fastboot_command_targets_the_serial(self):
+        disk, where = S.stock("_b", unlocked=0)
+        self.unlock(disk, where)
+        destructive = {("flashing", "unlock"), ("flashing", "unlock_critical"), ("erase", "userdata")}
+        for raw in self.fb_raw:
+            if tuple(raw[2:]) in destructive:
+                self.assertEqual(raw[:2], ("-s", self.SER), f"{raw} did not target the tablet by serial")
+        self.assertTrue(any(tuple(r[2:]) == ("erase", "userdata") for r in self.fb_raw), "no erase was issued")
+
+    # ---- gates before any write ----
+    def test_a_wrong_checksum_writes_nothing(self):
+        disk, where = S.stock("_b", unlocked=0)
+        before = disk.copy()
+        got, ui, sess, u = self.unlock(disk, where, fetch=lambda: b"not the real bootloader")
+        self.assertEqual(got, "")
+        self.assertEqual(sess.writes, 0)
+        self.assertTrue(disk.same(before))
+        self.assertFalse(self.backups())
+        self.assertIn("does not match the expected checksum", " | ".join(ui.bads))
+
+    def test_without_the_typed_word_nothing_happens(self):
+        disk, where = S.stock("_b", unlocked=0)
+        before = disk.copy()
+        got, ui, sess, u = self.unlock(disk, where, words=("INSTALL",))
+        self.assertEqual(got, "")
+        self.assertEqual(sess.writes, 0)
+        self.assertTrue(disk.same(before))
+        self.assertFalse(self.backups())
+
+    def test_already_unlocked_changes_nothing(self):
+        disk, where = S.stock("_b", unlocked=1)
+        before = disk.copy()
+        got, ui, sess, u = self.unlock(disk, where)
+        self.assertEqual(sess.writes, 0)
+        self.assertTrue(disk.same(before))
+        self.assertIn("already", u.done)
+        self.assertFalse(self.backups())
+
+    def test_an_unreadable_lock_state_writes_nothing(self):
+        disk, where = S.stock("_b", unlocked=0)
+        disk.write(where["devinfo"][0], b"NOT-ANDROID!!" + bytes(16))      # not the devinfo magic
+        before = disk.copy()
+        got, ui, sess, u = self.unlock(disk, where)
+        self.assertEqual(got, "")
+        self.assertEqual(sess.writes, 0)
+        self.assertTrue(disk.same(before))
+        self.assertFalse(self.backups())
+        self.assertIn("lock state could not be read", " | ".join(ui.bads))
+
+    def test_a_partly_written_tablet_is_held_not_restarted(self):
+        disk, where = S.stock("_b", unlocked=0)
+        sess = S.Session(disk)
+        old = self.td / "backups" / "2026-01-01_000000-go7-whole"
+        old.mkdir(parents=True)
+        anyfw.mark_unfinished(old, sess.unit)
+        before = disk.copy()
+        got, ui, sess, u = self.unlock(disk, where, sess=sess)
+        self.assertEqual(got, "")
+        self.assertEqual(sess.writes, 0)
+        self.assertTrue(disk.same(before))
+        self.assertFalse(self.backups())
+        self.assertEqual(sess.resets, 0, "a partly-written tablet must NOT be restarted normally")
+        self.assertEqual(sess.to_edl, 1, "a partly-written tablet must be held in EDL")
+        self.assertIn("partly written", " | ".join(ui.bads))
+
+    def test_a_waiting_recovery_command_stops_before_any_write(self):
+        from test_gpt_state import misc as make_misc, VAB_IDLE_431
+        disk, where = S.stock("_b", unlocked=0)
+        disk.write(where["misc"][0], make_misc(cmd=b"boot-recovery", vab=VAB_IDLE_431))   # a pending recovery command
+        before = disk.copy()
+        got, ui, sess, u = self.unlock(disk, where)
+        self.assertEqual(got, "")
+        self.assertEqual(sess.writes, 0)
+        self.assertTrue(disk.same(before))
+        self.assertFalse(self.backups())
+        self.assertEqual(sess.resets, 0, "a tablet with a waiting recovery command must not be restarted")
+
+    def test_tools_that_cannot_run_write_nothing(self):
+        disk, where = S.stock("_b", unlocked=0)
+        before = disk.copy()
+        got, ui, sess, u = self.unlock(disk, where, fb_runnable=False)
+        self.assertEqual(got, "")
+        self.assertEqual(sess.writes, 0)
+        self.assertTrue(disk.same(before))
+        self.assertFalse(self.backups())
+        self.assertIn("could not run", " | ".join(ui.bads))
+
+    # ---- device-identity guards (after the write) ----
+    def test_more_than_one_device_stops_before_any_fastboot_command(self):
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where, present="two")
+        self.assertEqual(got, "")
+        self.assertTrue(self.wrote_abl(disk, where), "the write should have happened first")
+        self.no_destructive_fastboot()
+        self.assertTrue(self.mark_in_backup(), "the partly-written mark must stay while the device is unresolved")
+        self.assertIn("more than one device", " | ".join(ui.bads))
+
+    def test_a_non_go7_device_is_not_rebooted_or_erased(self):
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where, brand="samsung")
+        self.assertEqual(got, "")
+        self.no_destructive_fastboot()
+        self.assertTrue(self.mark_in_backup())
+
+    def test_a_failed_property_query_is_not_a_go7(self):
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where, brand_ok=False)   # getprop returned error text, not an identity
+        self.assertEqual(got, "")
+        self.no_destructive_fastboot()
+        self.assertTrue(self.mark_in_backup())
+
+    def test_a_refused_reboot_stops_before_fastboot(self):
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where, reboot_ok=False)
+        self.assertEqual(got, "")
+        self.no_destructive_fastboot()
+        self.assertTrue(self.mark_in_backup())
+        # finding 9 (round 5): a lost reboot acknowledgement is unconfirmed, not a flat refusal
+        text = "\n".join(ui.lines)
+        self.assertIn("did not confirm the command to enter the bootloader", text)
+        self.assertNotIn("did not accept the command to enter the bootloader", text)
+        self.assertIn("so whether the tablet tried is not known", text)       # the stop is fastboot's wait, not the answer
+        self.assertIn(("fb", ("devices",)), self.seen, "fastboot was not waited for after the unanswered command")
+
+    def test_a_lost_reboot_answer_does_not_stop_an_unlock_that_went_on(self):
+        """Finding 9 (round 5), the part the wording cannot show: the command to enter the bootloader is answered with an
+        error, the tablet enters fastboot all the same, and the unlock goes on to the end."""
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where, reboot_ok=False, reboot_lost=True)
+        self.assertEqual(got, "unlocked", "\n".join(ui.lines[-12:]))
+        self.assertIn(("erase", "userdata"), self.fb_cmds)
+        self.assertFalse(self.mark_in_backup())
+
+    def test_a_lost_edl_answer_does_not_stop_the_bootloader_restore(self):
+        """The same for the optional restore's `reboot edl`, and its wait is the short one, not the general 30 minutes."""
+        disk, where = S.stock("_b", unlocked=0)
+        original = {n: disk.read(where[n][0], where[n][1]) for n in ("abl_a", "abl_b")}
+        edl, waits = S.Edl(), []
+        plain = edl.wait
+        edl.wait = lambda **k: (waits.append(k), plain(**k))[1]
+        got, ui, sess, u = self.unlock(disk, where, yes_to=True, edl_ack_ok=False, edl=edl)
+        self.assertEqual(got, "unlocked", "\n".join(ui.lines[-12:]))
+        self.assertIn("restored", u.done)
+        self.assertEqual({n: disk.read(where[n][0], where[n][1]) for n in original}, original)
+        self.assertIn("did not confirm the command to enter EDL mode", "\n".join(ui.lines))
+        self.assertEqual(waits[-1], {"timeout": u.EDL_RETURN_WAIT, "switch": False})
+
+    def test_another_device_that_appears_in_fastboot_is_not_unlocked(self):
+        """Round 3 finding 1: the Go 7 takes the reboot and never arrives; some other device shows up instead."""
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where, fb_serial="OTHER")
+        self.assertEqual(got, "")
+        self.no_destructive_fastboot()
+        self.assertTrue(self.mark_in_backup())
+        self.assertIn("does not have this tablet's serial number", " | ".join(ui.bads))
+
+    def test_the_serial_is_known_before_anything_is_written(self):
+        """The bootloader shows the storage chip's serial in lowercase hex, which the EDL unit already holds."""
+        self.assertEqual(anyfw.board_serial("214:4242424242"), self.SER)
+        for unit in ("", None, "214", "214:", "214:None", "214:12x"):
+            self.assertEqual(anyfw.board_serial(unit), "", repr(unit))
+
+    def asked(self, answers):
+        """A screen that answers yes only to questions holding one of these words, and keeps the questions."""
+        ui = S.Ui(words=("UNLOCK",))
+        ui.questions = []
+        ui.yes = lambda q, default="y": ui.questions.append((q, default)) or any(x in q for x in answers)
+        return ui
+
+    def test_a_go7_with_another_serial_is_not_erased_unless_the_owner_says_it_is_this_one(self):
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where, adb_serial="OTHERGO7", fb_serial="OTHERGO7", ui=self.asked(()))
+        self.assertEqual(got, "")
+        self.assertFalse(self.fb_cmds.count(("flashing", "unlock")))
+        self.no_destructive_fastboot()
+        self.assertTrue(self.mark_in_backup())
+        self.assertEqual([d for q, d in ui.questions if "ERASED" in q], ["n"])
+
+    def test_a_bootloader_that_names_itself_otherwise_is_not_a_dead_end(self):
+        """Android shows some other serial and the owner confirms it; fastboot may show that one or the storage chip's."""
+        for shown in ("ODD", self.SER):
+            with self.subTest(fastboot=shown):
+                disk, where = S.stock("_b", unlocked=0)
+                got, ui, sess, u = self.unlock(disk, where, adb_serial="ODD", fb_serial=shown, ui=self.asked(("ERASED",)))
+                self.assertEqual(got, "unlocked", "\n".join(ui.lines[-15:]))
+                self.assertTrue(all(r[1] == shown for r in self.fb_raw if r[0] == "-s"))
+
+    def test_the_expected_serial_asks_nothing_about_it(self):
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where, ui=self.asked(()))
+        self.assertEqual(got, "unlocked")
+        self.assertFalse([q for q, _ in ui.questions if "ERASED" in q])
+
+    def test_usb_debug_mode_is_asked_for_before_the_word_and_before_the_restore(self):
+        disk, where = S.stock("_b", unlocked=0)
+        ui, at = self.asked(()), []
+        word, yes = ui.confirm_word, ui.yes
+        ui.confirm_word = lambda *a: at.append(("word", "\n".join(ui.lines))) or word(*a)
+        ui.yes = lambda q, default="y": at.append((q, "\n".join(ui.lines))) or yes(q, default)
+        self.unlock(disk, where, ui=ui)
+        self.assertEqual(at[0][0], "word")
+        self.assertIn("USB debug mode must be on", at[0][1])
+        self.assertIn("original bootloader back", at[-1][0])
+        self.assertIn("turn USB debug mode on again", at[-1][1])
+
+    def test_another_boox_model_is_not_a_go7(self):
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where, model="Palma")
+        self.assertEqual(got, "")
+        self.no_destructive_fastboot()
+        self.assertTrue(self.mark_in_backup())
+
+    def test_any_other_connected_device_stops_before_the_first_write(self):
+        """With the Go 7 in EDL mode, whatever adb or fastboot lists is another device: at the start, or plugged in
+        while the backup was made."""
+        for tool, line in (("adb", "PHONE\tunauthorized\n"), ("fb", "PHONE\tfastboot\n")):
+            for since in (1, 2):
+                with self.subTest(tool=tool, since=since):
+                    disk, where = S.stock("_b", unlocked=0)
+                    before = disk.copy()
+                    got, ui, sess, u = self.unlock(disk, where, others=lambda t, n: line if t == tool and n >= since else "")
+                    self.assertEqual(got, "")
+                    self.nothing_written(sess, disk, before)
+                    self.assertEqual(bool(self.backups()), since == 2)
+                    self.assertIn("another device is connected", " | ".join(ui.bads))
+                    self.assertEqual(sess.resets, 1, "an untouched tablet restarts")
+                    shutil.rmtree(self.td / "backups", ignore_errors=True)
+
+    def test_a_device_list_that_fails_stops_before_the_first_write(self):
+        disk, where = S.stock("_b", unlocked=0)
+        before = disk.copy()
+        got, ui, sess, u = self.unlock(disk, where, list_ok=False)
+        self.assertEqual(got, "")
+        self.nothing_written(sess, disk, before)
+
+    # ---- is it a Go 7, is it whole, did it read the same twice ----
+    def test_with_the_real_signed_profile(self):
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where, signed_kit=True)
+        self.assertEqual(got, "unlocked", "\n".join(ui.lines[-15:]))
+
+    def test_a_device_with_another_partition_table_is_not_written(self):
+        disk, where = S.stock("_b", unlocked=0)
+        parts = {n: list(v) for n, v in where.items()}
+        parts["persist"][1] += 4096
+        before = disk.copy()
+        got, ui, sess, u = self.unlock(disk, where, layout={"disk_bytes": disk.size, "partitions": parts})
+        self.assertEqual(got, "")
+        self.nothing_written(sess, disk, before)
+        self.assertFalse(self.backups())
+        self.assertIn("does not look like a Boox Go 7", " | ".join(ui.bads))
+
+    def test_a_lock_state_that_reads_differently_in_the_backup_writes_nothing(self):
+        disk, where = S.stock("_b", unlocked=0)
+        before = disk.copy()
+        with mock.patch.object(anyfw.capmod.Capture, "read", lambda self, off, n: bytes(n)):
+            got, ui, sess, u = self.unlock(disk, where)
+        self.assertEqual(got, "")
+        self.nothing_written(sess, disk, before)
+        self.assertIn("did not read the same twice", " | ".join(ui.bads))
+
+    def test_a_stop_before_the_look_for_marks_ended_never_restarts(self):
+        """Round 3 finding 3, the same faults Install is tried with."""
+        disk, where = S.stock("_b", unlocked=0)
+        for failure in (PermissionError(13, "denied"), MemoryError(), KeyboardInterrupt(), ValueError("bug")):
+            with mock.patch.object(anyfw, "outstanding", side_effect=failure):
+                got, ui, sess, u = self.unlock(disk, where)
+            self.assertEqual((got, sess.writes, sess.resets, sess.to_edl), ("", 0, 0, 1), repr(failure))
+            self.assertIn("NOT restarted", "\n".join(ui.lines), repr(failure))
+
+        class StopsAtConnected(S.Ui):
+            def ok(self, s):
+                if str(s).startswith("connected"):
+                    raise KeyboardInterrupt
+                S.Ui.say(self, s)
+        got, ui, sess, u = self.unlock(disk, where, ui=StopsAtConnected(words=("UNLOCK",)))
+        self.assertEqual((got, sess.writes, sess.resets, sess.to_edl), ("", 0, 0, 1))
+
+    def test_two_devices_in_fastboot_stop(self):
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where, fb_two=True)
+        self.assertEqual(got, "")
+        self.no_destructive_fastboot()
+        self.assertTrue(self.mark_in_backup())
+
+    # ---- honest fastboot outcomes ----
+    def test_ordinary_unlock_not_confirmed_is_refused(self):
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where, unlocked="false")
+        self.assertEqual(got, "")
+        self.assertIn("unlock_refused", u.done)
+        self.assertNotIn("wiped", u.done)
+        self.assertNotIn(("erase", "userdata"), self.fb_cmds, "userdata was erased although the unlock was not confirmed")
+        self.assertTrue(self.mark_in_backup())
+
+    def test_critical_lock_still_on_is_refused(self):
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where, critical="false")
+        self.assertEqual(got, "")
+        self.assertIn("unlock_refused", u.done)
+        self.assertNotIn(("erase", "userdata"), self.fb_cmds)
+        self.assertTrue(self.mark_in_backup())
+
+    def test_device_info_call_failing_is_not_a_confirmed_unlock(self):
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where, info_ok=False)
+        self.assertEqual(got, "")
+        self.assertIn("unlock_refused", u.done)
+        self.assertNotIn(("erase", "userdata"), self.fb_cmds)
+        self.assertTrue(self.mark_in_backup())
+
+    def test_only_two_clear_answers_confirm_the_unlock(self):
+        """Round 3 finding 2: each flag exactly once, and true."""
+        u = anyfw.Unlock(S.Env(), S.Ui(), S.Edl(), self.td, self.td, None, "", 0, 0, "gate")
+        good = self.INFO.format("true", "true")
+        cases = {good: True, good.replace("\n", "\r\n"): True, good.replace("(bootloader) ", ""): True,
+                 "(bootloader) Device unlocked: true\nOKAY\n": False,                         # critical not said
+                 "(bootloader) Device critical unlocked: true\nOKAY\n": False,                # ordinary not said
+                 good + "(bootloader) Device unlocked: false\n": False,                        # contradictory
+                 good + "(bootloader) Device critical unlocked: true\n": False,                # said twice
+                 self.INFO.format("true", ""): False, self.INFO.format("true", "unknown"): False,
+                 self.INFO.format("true, sort of", "true"): False, self.INFO.format("false", "true"): False, "": False}
+        for text, want in cases.items():
+            u.fastboot_runner = lambda args, text=text: (True, text)
+            self.assertIs(u._fb_confirm("SER"), want, repr(text))
+        u.fastboot_runner = lambda args: (False, good)
+        self.assertFalse(u._fb_confirm("SER"))
+
+    def test_a_missing_critical_answer_erases_nothing(self):
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where, info="(bootloader) Device unlocked: true\nOKAY\n")
+        self.assertEqual(got, "")
+        self.assertNotIn(("erase", "userdata"), self.fb_cmds)
+        self.assertTrue(self.mark_in_backup())
+
+    def test_a_restart_that_was_refused_is_not_reported_as_one(self):
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where, fb_reboot_ok=False)
+        text = "\n".join(ui.lines)
+        self.assertEqual(got, "unlocked")
+        self.assertIn("did not confirm the restart command", text)
+        self.assertNotIn("the tablet restarted", text)
+        self.assertNotIn("was sent the restart command", text)
+
+    def test_the_way_back_is_told_whatever_fails_while_closing(self):
+        """Round 3 finding 8: parking fails or is stopped, or the screen itself fails, after a write was cut off."""
+        import contextlib
+        import io
+        for failure in (RuntimeError("usb"), KeyboardInterrupt()):
+            disk, where = S.stock("_b", unlocked=0)
+            sess = S.Session(disk, lose_after_writes=1)
+            with mock.patch.object(anyfw, "park", side_effect=failure):
+                got, ui, sess, u = self.unlock(disk, where, sess=sess)
+            self.assertEqual((got, sess.resets), ("", 0))
+            self.assertIn(f"Choose Restore and pick {u.backup}", " | ".join(ui.bads))
+            self.assertTrue(self.mark_in_backup())
+            shutil.rmtree(self.td / "backups")
+
+        class Broken(S.Ui):
+            dead = False
+
+            def say(self, s=""):
+                # fail right after the first slot is written and read back: a write happened (the mark is set, finding 6),
+                # so the way back must still be told even though every later screen line now fails too
+                if self.dead or "written and read back" in str(s):
+                    self.dead = True
+                    raise OSError("the log's drive is full")
+                S.Ui.say(self, s)
+            ok = warn = info = log = head = bad = say
+        disk, where = S.stock("_b", unlocked=0)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            got, ui, sess, u = self.unlock(disk, where, ui=Broken(words=("UNLOCK",)))
+        self.assertEqual(got, "")
+        self.assertIn(f"Choose Restore and pick {u.backup}", err.getvalue())
+
+    def test_a_failed_erase_is_not_reported_as_wiped(self):
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where, erase_ok=False)
+        self.assertEqual(got, "")
+        self.assertIn("unlocked", u.done)
+        self.assertNotIn("wiped", u.done)
+        self.assertFalse(u.wiped_ok)
+        self.assertIn("erasing personal data was not confirmed", " | ".join(ui.bads))
+        self.assertTrue(self.mark_in_backup(), "the mark must stay when the wipe did not complete")
+
+    def test_tablet_never_returns_on_adb_after_the_write(self):
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where, present="none")
+        self.assertEqual(got, "")
+        self.assertIn("no_adb", u.done)
+        self.assertTrue(self.wrote_abl(disk, where), "the bootloader should be written")
+        self.assertTrue(self.mark_in_backup(), "the mark must stay so other jobs force a Restore")
+        self.assertIn("Restore", " | ".join(ui.bads))
+
+    def test_a_lost_connection_during_the_write_keeps_the_marker(self):
+        disk, where = S.stock("_b", unlocked=0)
+        sess = S.Session(disk, lose_after_writes=0)        # the first program drops the connection
+        got, ui, sess, u = self.unlock(disk, where, sess=sess)
+        self.assertEqual(got, "")
+        self.assertNotIn("flashed", u.done)
+        self.assertTrue(self.mark_in_backup(), "a dropped write must leave the partly-written mark set")
+        self.assertEqual(sess.resets, 0, "a tablet dropped mid-write must not be restarted normally")
+
+    # ---- the modified-bootloader image ----
+    def test_a_local_zip_beside_the_installer_is_read_and_checked(self):
+        import io
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("ablmod.img", self.ABL)
+        (self.td / "image").mkdir(parents=True, exist_ok=True)
+        (self.td / "image" / "ablmod.zip").write_bytes(buf.getvalue())
+        import bookedos
+        img = bookedos.resolve_unlock_abl(S.Ui(), self.td / "image")       # no fetch: it must find the local zip
+        self.assertEqual(img, self.ABL)
+
+    def test_a_tampered_local_image_is_refused(self):
+        import bookedos
+        (self.td / "image").mkdir(parents=True, exist_ok=True)
+        (self.td / "image" / "ablmod.img").write_bytes(self.ABL + b"x")
+        with self.assertRaises(bookedos.Abort):
+            bookedos.resolve_unlock_abl(S.Ui(), self.td / "image")
+
+    def test_a_malformed_zip_is_a_clean_refusal(self):
+        import bookedos
+        (self.td / "image").mkdir(parents=True, exist_ok=True)
+        (self.td / "image" / "ablmod.zip").write_bytes(b"PK\x03\x04 truncated garbage")
+        with self.assertRaises(bookedos.Abort):
+            bookedos.resolve_unlock_abl(S.Ui(), self.td / "image")
+
+    def test_a_damaged_or_unusual_zip_is_a_clean_refusal(self):
+        import io
+        import zipfile
+        import bookedos
+
+        def made(method, name="ablmod.img"):
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", method) as zf:
+                zf.writestr(name, hashlib.sha256(b"x").digest() * 64)
+            return bytearray(buf.getvalue())
+        damaged = made(zipfile.ZIP_DEFLATED)
+        at = 30 + len("ablmod.img")                        # only the member's own data; the directory stays whole
+        damaged[at:at + 8] = b"\xff" * 8
+        self.assertEqual(zipfile.ZipFile(io.BytesIO(bytes(damaged))).namelist(), ["ablmod.img"])
+        name = made(zipfile.ZIP_DEFLATED, "\u00e9.img")
+        name = name.replace("\u00e9".encode(), b"\xff\xfe")
+        cases = {"damaged data": damaged, "a name that is not text": name, "bzip2": made(zipfile.ZIP_BZIP2),
+                 "lzma": made(zipfile.ZIP_LZMA)}
+        for what, raw in cases.items():
+            with self.subTest(what), self.assertRaises(bookedos.Abort):
+                bookedos._abl_from_zip(bytes(raw))
+
+    # ---- the optional restore ----
+    def bootloader(self, disk, where):
+        return [disk.read(*where[n]) for n in ("abl_a", "abl_b")]
+
+    def unlocked_with_the_modified_one(self, got, sess, disk, where):
+        """The optional writing back never began: the unlock stands, nothing blocks Install, and no restart was forced."""
+        self.assertEqual(got, "unlocked")
+        self.assertEqual(sess.writes, 2, "only the two writes of the unlock itself")
+        self.assertTrue(self.wrote_abl(disk, where))
+        self.assertFalse(self.mark_in_backup(), "a whole tablet must not stay marked partly written")
+
+    def test_optional_restore_puts_the_original_bootloader_back_from_the_backup(self):
+        disk, where = S.stock("_b", unlocked=0)
+        original = self.bootloader(disk, where)
+        got, ui, sess, u = self.unlock(disk, where, yes_to=True)
+        self.assertEqual(got, "unlocked", "\n".join(ui.lines[-12:]))
+        self.assertIn("restored", u.done)
+        self.assertFalse(self.mark_in_backup(), "the mark must be cleared once the original is verified back")
+        self.assertEqual(self.bootloader(disk, where), original, "both whole partitions must be as they were")
+        self.assertEqual((sess.writes, sess.resets), (4, 2))
+
+    def test_a_restore_cut_off_while_writing_is_a_failure_and_keeps_the_mark(self):
+        for after in (2, 3):
+            with self.subTest(after=after):
+                disk, where = S.stock("_b", unlocked=0)
+                sess = S.Session(disk, lose_after_writes=after)
+                got, ui, sess, u = self.unlock(disk, where, yes_to=True, sess=sess)
+                self.assertEqual((got, sess.resets), ("", 1))
+                self.assertTrue(self.mark_in_backup())
+                self.assertIn(f"Choose Restore and pick {u.backup}", " | ".join(ui.bads))
+                self.assertNotIn("run Install", "\n".join(ui.lines))
+                shutil.rmtree(self.td / "backups")
+
+    def test_a_restore_that_reads_back_wrong_is_a_failure_and_keeps_the_mark(self):
+        class Flips(S.Session):
+            def program(self, off, data):
+                super().program(off, data if self.writes < 3 else b"\0" + bytes(data)[1:])
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where, yes_to=True, sess=Flips(disk))
+        self.assertEqual((got, sess.resets, sess.to_edl), ("", 1, 1))
+        self.assertTrue(self.mark_in_backup())
+
+    def test_restore_does_not_write_or_restart_into_a_waiting_command(self):
+        """Round 3 finding 4: a factory reset asked for since the unlock, or a misc that cannot be read."""
+        from test_gpt_state import VAB_IDLE_431
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where, yes_to=True, on_edl=lambda: disk.write(
+            where["misc"][0], make_misc(cmd=b"boot-recovery", vab=VAB_IDLE_431)))
+        self.unlocked_with_the_modified_one(got, sess, disk, where)
+        self.assertEqual(sess.resets, 1, "no restart into the command")
+        self.assertIn("NOT restarted", " | ".join(ui.bads))
+        self.assertNotIn("nothing was changed", " | ".join(ui.lines[-8:]))
+        shutil.rmtree(self.td / "backups")
+        disk, where = S.stock("_b", unlocked=0)
+        seen = {"n": 0}
+
+        def clean_then_unreadable(*a, **k):      # clean at connect and the pre-write re-check (finding 5); the restore
+            seen["n"] += 1                       # finds misc unreadable and refuses, but the unlock itself still stands
+            return False if seen["n"] <= 2 else None
+        with mock.patch.object(anyfw, "command_waiting", side_effect=clean_then_unreadable):
+            got, ui, sess, u = self.unlock(disk, where, yes_to=True)
+        self.unlocked_with_the_modified_one(got, sess, disk, where)
+        self.assertEqual(sess.resets, 1)
+
+    def test_restore_refuses_any_changed_partition_table(self):
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where)                    # declined: a backup now exists
+        self.assertEqual(got, "unlocked")
+        path = self.backups()[0] / "manifest.json"
+        kept = path.read_text()
+        for name in ("abl_a", "misc"):
+            m = json.loads(kept)
+            m["gpt"][name]["offset"] += 8192
+            path.write_text(json.dumps(m))
+            before, ui.lines[:] = disk.copy(), []
+            self.assertFalse(u._restore_abl(), name)
+            self.assertIn("partition table differs", " | ".join(ui.lines), name)
+            self.assertTrue(disk.same(before), name)
+            self.assertFalse(u.restore_failed, name)
+
+    def test_a_damaged_backup_is_not_written_and_not_promised(self):
+        disk, where = S.stock("_b", unlocked=0)
+        real, calls = anyfw.takecapture.reopen_check, []
+
+        def later_damaged(*a, **kw):                     # sound when it was made, damaged by the time it is needed
+            calls.append(1)
+            if len(calls) > 1:
+                raise anyfw.takecapture.CaptureError("part 0 is damaged")
+            return real(*a, **kw)
+        with mock.patch.object(anyfw.takecapture, "reopen_check", later_damaged):
+            got, ui, sess, u = self.unlock(disk, where, yes_to=True)
+        self.unlocked_with_the_modified_one(got, sess, disk, where)
+        text = "\n".join(ui.lines)
+        self.assertIn("Do not count on this backup", text)
+        self.assertNotIn("choose Restore and pick", text)
+
+    # ---- the fourth review ----
+    def real_edl(self, bus, sent, probes, reboot_edl_ok=True):
+        """The installer's own wait for EDL mode, over a pretend bus: bus() is the serial adb lists (or none), probes what
+        USB shows, look by look (the last one stays). reboot_edl_ok=False: `adb reboot edl` answers with an error even
+        though the tablet switched (a lost acknowledgement)."""
+        import bookedos
+
+        def adb(args):
+            if args == ["devices"]:
+                return "List of devices attached\n" + (f"{bus()}\tdevice\n" if bus() else "")
+            if args[-2:] == ["reboot", "edl"]:
+                sent.append(args[1])
+                return "" if reboot_edl_ok else "error: closed\n"
+            return "onyx\n" if args[-1] == "ro.product.brand" else ""
+        e = bookedos.Edl(types.SimpleNamespace(os="darwin"), S.Ui(), runner=lambda *a: (0, ""))
+        e.adb_runner = adb
+        seq = list(probes)
+        e.present = lambda: seq.pop(0) if len(seq) > 1 else seq[0]
+        return e
+
+    ADB_ON, EDL_ON = {"adb": True}, {"edl": True, "edl_count": 1}
+
+    def test_another_tablet_that_arrives_in_edl_mode_is_not_touched(self):
+        """Finding 1: the tablet that was sent into EDL mode is gone and another Go 7 is there instead."""
+        for there, want in (("aaaa1111", ""), (self.SER, "unlocked")):
+            with self.subTest(sent=there):
+                disk, where = S.stock("_b", unlocked=0)
+                before, sent = disk.copy(), []
+                with mock.patch("bookedos.time.sleep"), mock.patch("bookedos.diag.device", return_value=[]):
+                    got, ui, sess, u = self.unlock(disk, where, edl=self.real_edl(lambda: there, sent, [self.ADB_ON, self.EDL_ON]))
+                self.assertEqual(got, want, "\n".join(ui.lines[-15:]))
+                self.assertEqual(sent, [there])
+                if not want:
+                    self.nothing_written(sess, disk, before)
+                    self.assertIn("does not fit the Android serial number of the tablet that was sent there", " | ".join(ui.bads))
+
+    def test_a_wait_after_our_own_command_sends_no_other_tablet(self):
+        """Finding 4: while the restore waits for its tablet, another one on adb must get no command."""
+        for switch, want in ((True, ["cccc3333"]), (False, [])):
+            sent = []
+            e = self.real_edl(lambda: "cccc3333", sent, [self.ADB_ON, self.EDL_ON])
+            with mock.patch("bookedos.time.sleep"), mock.patch("bookedos.diag.device", return_value=[]):
+                self.assertTrue(e.wait(switch=switch))
+            self.assertEqual(sent, want)
+        asked = []
+        edl = types.SimpleNamespace(sent_serial="", wait=lambda **kw: asked.append(kw) or True)
+        disk, where = S.stock("_b", unlocked=0)
+        self.unlock(disk, where, yes_to=True, edl=edl)
+        self.assertEqual(asked, [{}, {"timeout": anyfw.Unlock.EDL_RETURN_WAIT, "switch": False}])
+
+    def test_a_backups_folder_that_cannot_be_looked_at_is_not_an_empty_one(self):
+        """Finding 2: Path.is_dir() answers False there on newer Pythons, and a mark inside was passed over."""
+        root = self.td / "backups"
+        real = os.stat
+        for err in (PermissionError(13, "no"), OSError(5, "I/O")):
+            def bad(p, *a, **kw):
+                if str(p) == str(root):
+                    raise err
+                return real(p, *a, **kw)
+            disk, where = S.stock("_b", unlocked=1)
+            with self.subTest(err=err), mock.patch("os.stat", bad):
+                with self.assertRaises(OSError):
+                    anyfw.outstanding(root, "214:1")
+                got, ui, sess, u = self.unlock(disk, where)
+                self.assertFalse(u.cleared)
+                self.assertEqual((sess.writes, sess.resets), (0, 0), "\n".join(ui.lines[-8:]))
+        self.assertIsNone(anyfw.outstanding(self.td / "not there", "214:1"))
+
+    def test_a_busy_loader_is_not_told_to_start_while_a_mark_exists(self):
+        """Finding 3: before the tablet said who it is, a mark in any backup rules the POWER advice out."""
+        import bookedos
+        for marked in (False, True):
+            root = self.td / f"b{marked}"
+            (root / "one").mkdir(parents=True)
+            if marked:
+                (root / "one" / self.MARK).write_bytes(b"x")
+            for said in ("the flashing loader did not start", "the device is already running a flashing loader"):
+                job = anyfw.Install(types.SimpleNamespace(loader="l", usb_probe=dict), S.Ui(), S.Edl(), self.td, root, {}, None, "", 0, 0, "")
+                with mock.patch.object(anyfw.sessmod, "Session") as sess, self.assertRaises(anyfw.Stop) as stop:
+                    sess.return_value.open.side_effect = anyfw.sessmod.SessionError(said)
+                    job._open()
+                text = str(stop.exception)
+                self.assertEqual("until it restarts, then start again" in text, not marked)
+                self.assertEqual("do NOT let it start" in text and bookedos.CABLE_STEPS in text, marked)
+
+    def test_only_the_exact_model_is_a_go7(self):
+        """Finding 5: a name that merely holds Go7 is another model, also with the right serial."""
+        for model in ("Go7Color", "Go 7 Plus", "XGo7", "GoColor7", ""):
+            with self.subTest(model=model):
+                disk, where = S.stock("_b", unlocked=0)
+                got, ui, sess, u = self.unlock(disk, where, model=model)
+                self.assertEqual(got, "")
+                self.no_destructive_fastboot()
+                self.assertNotIn(("adb", ("-s", self.SER, "reboot", "bootloader")), self.seen)
+
+    def test_a_stop_right_after_the_wipe_leaves_no_mark(self):
+        """Finding 6: unlocked and wiped, the tablet is whole, whatever stops the rest."""
+        class Loud(S.Ui):
+            def ok(self, s):
+                if "unlock complete" in str(s):
+                    raise OSError("screen")
+                super().ok(s)
+        for what in ("reboot", "words"):
+            with self.subTest(stop=what):
+                disk, where = S.stock("_b", unlocked=0)
+                stop = {"side_effect": KeyboardInterrupt} if what == "reboot" else {"return_value": "asked."}
+                with mock.patch.object(anyfw.Unlock, "_fb_reboot", **stop):
+                    got, ui, sess, u = self.unlock(disk, where, ui=Loud(words=("UNLOCK",)) if what == "words" else None)
+                self.assertEqual(got, "unlocked")
+                self.assertFalse(u.marked)
+                self.assertFalse((u.backup / self.MARK).exists())
+                self.assertNotIn("counts as partly written", "\n".join(ui.lines))
+
+    def test_a_stop_between_the_restores_mark_and_its_first_write_leaves_no_mark(self):
+        disk, where = S.stock("_b", unlocked=0)
+        real, calls = anyfw.mark_unfinished, []
+
+        def stopped(folder, unit):
+            real(folder, unit)
+            calls.append(folder)
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+        with mock.patch.object(anyfw, "mark_unfinished", stopped):
+            got, ui, sess, u = self.unlock(disk, where, yes_to=True)
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(self.wrote_abl(disk, where), "the original bootloader must not have been touched")
+        self.assertFalse(self.mark_in_backup())
+
+    def test_a_backup_restore_would_refuse_is_never_recommended(self):
+        """Finding 7: a whole run whose tablet no longer fits the backup, and one whose mark cannot be removed as well."""
+        real = anyfw.gptcheck.read_gpt
+
+        def moved(read, size):
+            g = real(read, size)
+            if u_box and u_box[0].wiped_ok:
+                g = {**g, "entries": [{**e, "size": e["size"] + (512 if e["name"] == "misc" else 0)} for e in g["entries"]]}
+            return g
+        u_box, init = [], anyfw.Unlock.__init__
+
+        def kept(me, *a, **kw):
+            init(me, *a, **kw)
+            u_box.append(me)
+        remove = anyfw.txlog.remove
+
+        def read_only(p):
+            if Path(p).name == self.MARK:
+                raise OSError("read-only")
+            remove(p)
+        for stuck in (False, True):
+            with self.subTest(mark_stuck=stuck):
+                disk, where = S.stock("_b", unlocked=0)
+                u_box.clear()
+                gone = mock.patch.object(anyfw.txlog, "remove", read_only) if stuck else contextlib.nullcontext()
+                with mock.patch.object(anyfw.Unlock, "__init__", kept), mock.patch.object(anyfw.gptcheck, "read_gpt", moved), gone:
+                    got, ui, sess, u = self.unlock(disk, where, yes_to=True)
+                text = "\n".join(ui.lines)
+                self.assertIn("partition table differs", text)
+                self.assertTrue(u.backup_bad)
+                tail = text[text.index("partition table differs"):]
+                self.assertNotIn("choose Restore and pick", tail)
+                self.assertNotIn("puts everything back", tail)
+                self.assertEqual("cannot be used for a Restore" in tail, stuck)
+
+    def test_unknown_outcomes_are_said_to_be_unknown(self):
+        """Finding 8: the check that fails after the unlock commands does not prove the data is still there."""
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where, info_ok=False, fb_reboot_ok=False)
+        text = "\n".join(ui.lines)
+        self.assertIn("this installer did not erase personal data", text)
+        self.assertIn("is not known", text)
+        self.assertNotIn("NOT erased", text)
+        self.assertNotIn("did not take", text.lower())
+
+    def test_restore_does_not_send_another_device_into_edl(self):
+        disk, where = S.stock("_b", unlocked=0)
+        ui = self.asked(("original bootloader back",))
+        edl = []
+        got, ui, sess, u = self.unlock(disk, where, ui=ui, on_edl=lambda: edl.append(1),
+                                       adb_serial=lambda: "OTHER" if ui.questions else self.SER)
+        self.unlocked_with_the_modified_one(got, sess, disk, where)
+        self.assertEqual(edl, [])
+        self.assertIn("does not have this tablet's serial number", "\n".join(ui.lines))
+
+    def test_restore_refuses_a_different_tablet(self):
+        disk, where = S.stock("_b", unlocked=0)
+        other, _ = S.stock("_b", unlocked=1)
+        sess_a = S.Session(disk, unit="214:aaaaaaaaaa")
+        sess_b = S.Session(other, unit="214:bbbbbbbbbb")
+        before_other = other.copy()
+        calls = {"n": 0}
+
+        def factory(unit=""):
+            calls["n"] += 1
+            return S.connect(sess_a if calls["n"] == 1 else sess_b)(unit)      # the restore gets a different unit
+
+        got, ui, sess, u = self.unlock(disk, where, yes_to=True, sess=sess_a, factory=factory)
+        self.unlocked_with_the_modified_one(got, sess_a, disk, where)
+        self.assertNotIn("restored", u.done)
+        self.assertTrue(other.same(before_other), "the second tablet's storage must be untouched")
+
+    def test_a_stop_at_the_restore_question_leaves_a_whole_unmarked_tablet(self):
+        class Stops(S.Ui):
+            def yes(self, prompt, default="y"):
+                raise KeyboardInterrupt
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where, ui=Stops(words=("UNLOCK",)))
+        self.unlocked_with_the_modified_one(got, sess, disk, where)
+
+    # ---- the fifth review ----
+    def test_a_refused_reboot_ack_still_binds_the_tablet_identity(self):
+        """Finding 1 (round 5): the reboot-into-EDL command is answered with an error, but the tablet switched anyway
+        and a DIFFERENT Go 7 is now in EDL mode. The identity was bound before the command, so the swap is still caught
+        and the stranger is held in EDL, not restarted."""
+        for there, want in (("aaaa1111", ""), (self.SER, "unlocked")):
+            with self.subTest(sent=there):
+                disk, where = S.stock("_b", unlocked=0)
+                before, sent = disk.copy(), []
+                edl = self.real_edl(lambda: there, sent, [self.ADB_ON, self.EDL_ON], reboot_edl_ok=False)
+                with mock.patch("bookedos.time.sleep"), mock.patch("bookedos.diag.device", return_value=[]):
+                    got, ui, sess, u = self.unlock(disk, where, edl=edl)
+                self.assertEqual(sent, [there])
+                self.assertEqual(got, want, "\n".join(ui.lines[-15:]))
+                if not want:
+                    self.nothing_written(sess, disk, before)
+                    said = " | ".join(ui.bads)
+                    self.assertIn("does not fit the Android serial number of the tablet that was sent there", said)
+                    self.assertEqual(sess.resets, 0, "the swapped tablet must not be restarted")
+                    self.assertEqual(sess.to_edl, 1, "it was not sent back to wait in EDL mode")
+                    self.assertNotIn("it is not known whether it is partly written", said)
+
+    def test_install_and_back_up_refuse_a_swapped_tablet(self):
+        """Finding 2 (round 5): Android was told to switch one tablet into EDL mode; a different Go 7 arrives. Install
+        and Back up, which open whatever is in EDL mode, must not write or restart it."""
+        for job in ("install", "backup"):
+            with self.subTest(job=job):
+                disk, where = S.stock("_a")
+                before = disk.copy()
+                sess = S.Session(disk, unit="214:4242424242")          # board serial fcde41b2
+                edl = types.SimpleNamespace(sent_serial="aaaa1111", wait=lambda **k: True)
+                ui = S.Ui()
+                if job == "install":
+                    img, _ = self.kit(where, disk.size)
+                    got = anyfw.Install(S.Env(), ui, edl, img, self.td / "backups", {KID: DER}, None, "", 0, 0, "gate",
+                                        session_factory=S.connect(sess), confirmed=True).run()
+                    self.assertEqual(got, "")
+                else:
+                    got = anyfw.BackupJob(S.Env(), ui, edl, self.td / "backups", None, "", 0, 0, "gate",
+                                          session_factory=S.connect(sess)).run()
+                    self.assertIsNone(got)
+                self.assertEqual((sess.writes, sess.resets), (0, 0), "\n".join(ui.lines[-8:]))
+                self.assertTrue(disk.same(before))
+                said = " | ".join(ui.bads)
+                self.assertIn("does not fit the Android serial number of the tablet that was sent there", said)
+                # one tablet whose Android serial is not its storage chip's gives the same refusal (the modified
+                # bootloader's serial was never read): the words name that, and the way on, and blame no second tablet
+                self.assertIn("a modified bootloader can do that", said)
+                self.assertIn("already waiting in EDL mode is used as it is", said)
+                self.assertNotIn("is not the one", said)
+                self.assertEqual((sess.to_edl, sess.closed), (1, 1), "it was not sent back to wait in EDL mode")
+
+    def test_after_a_swap_refusal_the_waiting_tablet_is_used_as_it_is(self):
+        """The way on that the refusal names: the tablet waits in EDL mode, so the next try sends nothing from Android
+        (Edl.wait clears sent_serial) and goes ahead. Until 2026-12-25 the loader was left running and every next try
+        ended in "hold POWER" and the same refusal."""
+        disk, where = S.stock("_a")
+        sess = S.Session(disk, unit="214:4242424242")
+        edl = types.SimpleNamespace(sent_serial="aaaa1111", wait=lambda **k: True)
+        self.assertIsNone(anyfw.BackupJob(S.Env(), S.Ui(), edl, self.td / "backups", None, "", 0, 0, "gate",
+                                          session_factory=S.connect(sess)).run())
+        edl.sent_serial = ""                       # what Edl.wait leaves when it found the tablet already in EDL mode
+        again = S.Session(disk, unit="214:4242424242")
+        dest = anyfw.BackupJob(S.Env(), S.Ui(), edl, self.td / "backups", None, "", 0, 0, "gate",
+                               session_factory=S.connect(again)).run()
+        self.assertTrue(dest and (dest / "manifest.json").is_file())
+
+    def test_a_marked_tablet_is_told_to_restore_even_when_the_serial_differs(self):
+        """The look for the unfinished mark comes first: a partly written tablet is never told it may be started."""
+        disk, where = S.stock("_a")
+        got, ui, sess = self.install(disk, where, "_a", lose_after_writes=3)
+        self.assertEqual(got, "")
+        again = S.Session(disk, unit=self.unit)
+        edl = types.SimpleNamespace(sent_serial="aaaa1111", wait=lambda **k: True)
+        ui = S.Ui()
+        self.assertIsNone(anyfw.BackupJob(S.Env(), ui, edl, self.td / "backups", None, "", 0, 0, "gate",
+                                          session_factory=S.connect(again)).run())
+        said = " | ".join(ui.bads)
+        self.assertIn("this tablet is partly written", said)
+        self.assertNotIn("hold its POWER button", said)
+        self.assertEqual(again.resets, 0)
+
+    def external_restore_cut_off(self, changed=4096):
+        """A backup made in the kit and moved to another drive, a tablet that differs from it, and a Restore from there
+        that loses the tablet at the read-back of its first write: the write landed. Returns (disk, where, away, unit)."""
+        import shutil as sh
+        disk, where = S.stock("_a")
+        sess = S.Session(disk)
+        older = anyfw.BackupJob(S.Env(), S.Ui(), S.Edl(), self.td / "backups", None, "", 0, 0, "gate",
+                                session_factory=S.connect(sess)).run()
+        away = self.td / "elsewhere" / older.name
+        away.parent.mkdir()
+        sh.move(str(older), str(away))
+        disk.write(where["metadata"][0], b"\x00" * changed)            # something for Restore to write back
+        rs = S.Session(disk, unit=sess.unit, lose_read=(1, 1))          # the first write's read-back loses the tablet
+        ok = anyfw.Recover(S.Env(), S.Ui(), S.Edl(), away, None, "", 0, 0, session_factory=S.connect(rs),
+                           roots=[self.td / "backups"]).run()
+        self.assertFalse(ok)
+        self.assertEqual(rs.resets, 0)
+        return disk, where, away, sess.unit
+
+    def kit_markers(self):
+        return sorted(p for p in (self.td / "backups").iterdir() if p.name.startswith("restore-unfinished-"))
+
+    def test_an_interrupted_external_restore_marks_the_kit(self):
+        """Finding 3 (round 5): a Restore from a backup on another drive stops partway. Install and Back up in the kit,
+        which look only in the kit, must still see the tablet is partly written, and name the backup that finishes it:
+        the kit's marker is no backup and is not in Restore's list (review 2026-12-25)."""
+        import bookedos
+        disk, where, away, unit = self.external_restore_cut_off()
+        marker = anyfw.outstanding(self.td / "backups", unit)
+        self.assertIsNotNone(marker, "the kit did not learn the restore stopped")
+        self.assertTrue(anyfw.any_mark(self.td / "backups"))
+        got, iui, isess = self.install(disk, where, "_a")
+        self.assertEqual((got, isess.writes, isess.resets), ("", 0, 0), "\n".join(iui.lines[-8:]))
+        said = "\n".join(iui.lines)
+        self.assertIn(f"(backup {away.resolve()})", said)
+        self.assertNotIn(marker.name, said)
+        # neither the marker's name nor anything shown holds the tablet's serial number (it lands in the log)
+        self.assertNotIn(anyfw.board_serial(unit), marker.name + said)
+        self.assertNotIn(unit.split(":")[1], marker.name)
+        self.assertEqual(bookedos.find_backups([self.td / "backups"]), [], "the marker is offered as a backup")
+
+    def test_a_finished_external_restore_always_clears_the_kit(self):
+        """The blocker of the 2026-12-25 review: the cut-off Restore's write had landed, so the next Restore from the
+        same backup has nothing left to write. It succeeds, and it must take the kit's marker away, although this run
+        never made it; until then Install, Back up and Unlock refused a whole tablet for good."""
+        disk, where, away, unit = self.external_restore_cut_off()
+        self.assertEqual(len(self.kit_markers()), 1)
+        rs = S.Session(disk, unit=unit)
+        ui = S.Ui()
+        ok = anyfw.Recover(S.Env(), ui, S.Edl(), away, None, "", 0, 0, session_factory=S.connect(rs),
+                           roots=[self.td / "backups"]).run()
+        self.assertTrue(ok, "\n".join(ui.lines[-8:]))
+        self.assertEqual((rs.writes, rs.resets), (0, 1), "the second Restore was meant to find nothing to write")
+        self.assertEqual(self.kit_markers(), [])
+        self.assertIsNone(anyfw.outstanding(self.td / "backups", unit))
+        self.assertFalse((away / self.MARK).exists())
+        dest = anyfw.BackupJob(S.Env(), S.Ui(), S.Edl(), self.td / "backups", None, "", 0, 0, "gate",
+                               session_factory=S.connect(S.Session(disk, unit=unit))).run()
+        self.assertTrue(dest, "Back up still refuses a tablet whose Restore finished")
+
+    def test_a_copy_of_the_backup_in_the_kit_clears_the_marker_too(self):
+        """The owner copies the backup into the kit and restores from there: the same backup (the same manifest), so the
+        kit's marker for it goes, though the copy sits under the kit and this run places no marker of its own."""
+        import shutil as sh
+        disk, where, away, unit = self.external_restore_cut_off(changed=8192)
+        disk.write(where["metadata"][0] + 4096, b"\x11" * 4096)        # still something left to put back
+        here = self.td / "backups" / away.name
+        sh.copytree(str(away), str(here))
+        (here / self.MARK).unlink()
+        rs = S.Session(disk, unit=unit)
+        ok = anyfw.Recover(S.Env(), S.Ui(), S.Edl(), here, None, "", 0, 0, session_factory=S.connect(rs),
+                           roots=[self.td / "backups"]).run()
+        self.assertTrue(ok)
+        self.assertGreater(rs.writes, 0)
+        self.assertEqual(self.kit_markers(), [])
+        self.assertIsNone(anyfw.outstanding(self.td / "backups", unit))
+
+    def test_a_kit_backup_named_by_a_roundabout_path_places_no_marker(self):
+        """The chosen backup IS in the kit, only its path is typed through another folder: no marker beside it."""
+        disk, where = S.stock("_a")
+        sess = S.Session(disk)
+        kit = self.td / "backups"
+        older = anyfw.BackupJob(S.Env(), S.Ui(), S.Edl(), kit, None, "", 0, 0, "gate", session_factory=S.connect(sess)).run()
+        disk.write(where["metadata"][0], b"\x00" * 4096)
+        (self.td / "x").mkdir()
+        roundabout = self.td / "x" / ".." / "backups" / older.name
+        rs = S.Session(disk, unit=sess.unit, lose_read=(1, 1))
+        self.assertFalse(anyfw.Recover(S.Env(), S.Ui(), S.Edl(), roundabout, None, "", 0, 0, session_factory=S.connect(rs),
+                                       roots=[kit]).run())
+        self.assertEqual(self.kit_markers(), [])
+        self.assertEqual(anyfw.outstanding(kit, sess.unit), older)
+
+    def test_another_backup_s_restore_leaves_the_marker_and_says_the_way_past(self):
+        """A Restore of ANOTHER backup of this tablet finishes: the marker for the first one stays, as another backup's
+        mark does, and the owner is told what it is and how to be rid of it (that first backup may be gone for good)."""
+        disk, where, away, unit = self.external_restore_cut_off()
+        marker = self.kit_markers()[0]
+        import shutil as sh
+        other = self.td / "second-drive" / "another"
+        other.parent.mkdir()
+        sh.copytree(str(away), str(other))
+        (other / self.MARK).unlink()
+        m = json.loads((other / "manifest.json").read_text())
+        m["created_utc"] = "2020-01-01T00:00:00Z"                       # another backup: another manifest
+        (other / "manifest.json").write_text(json.dumps(m))
+        ui = S.Ui()
+        rs = S.Session(disk, unit=unit)
+        with mock.patch.object(anyfw.takecapture, "reopen_check"):
+            ok = anyfw.Recover(S.Env(), ui, S.Edl(), other, None, "", 0, 0, session_factory=S.connect(rs),
+                               roots=[self.td / "backups"]).run()
+        self.assertTrue(ok, "\n".join(ui.lines[-8:]))
+        self.assertEqual(self.kit_markers(), [marker])
+        said = "\n".join(ui.lines)
+        self.assertIn(str(away.resolve()), said)
+        self.assertIn(f"delete the folder {marker} by hand", said)
+
+    def test_a_kit_that_cannot_be_written_does_not_stop_the_restore(self):
+        """The kit's marker is an extra: a kit drive that takes no file leaves the chosen backup's own mark standing."""
+        real = anyfw.put_mark
+
+        def refuse(p, text):
+            if Path(p).parent.name.startswith("restore-unfinished-"):
+                raise OSError("read-only")
+            real(p, text)
+        with mock.patch.object(anyfw, "put_mark", refuse):
+            disk, where, away, unit = self.external_restore_cut_off()
+        self.assertTrue((away / self.MARK).exists())
+        self.assertFalse(any((d / self.MARK).exists() for d in self.kit_markers()))
+
+    def test_a_mark_that_could_not_be_saved_for_sure_is_taken_away_again(self):
+        """Windows refuses the folder's flush after the file is in place: the caller writes nothing to the tablet then,
+        so the half-made mark must not stay and hold a whole tablet."""
+        folder = self.td / "bk"
+        folder.mkdir()
+        with mock.patch.object(anyfw.txlog, "_flush_dir", side_effect=anyfw.txlog.DurabilityError("cannot flush")), \
+                self.assertRaises(anyfw.txlog.DurabilityError):
+            anyfw.mark_unfinished(folder, "214:1")
+        self.assertFalse((folder / self.MARK).exists())
+        (folder / self.MARK).write_bytes(b"an older mark\n")           # one that was there before is never touched
+        anyfw.mark_unfinished(folder, "214:1")
+        self.assertEqual((folder / self.MARK).read_bytes(), b"an older mark\n")
+
+    def test_restore_busy_loader_scans_all_roots_for_a_mark(self):
+        """Finding 4 (round 5): the chosen backup is on another drive while a mark sits in the kit. A busy loader (the
+        tablet cannot say who it is) must still see that mark and give the cable+Restore advice, not POWER. Run through
+        Restore itself: the fix is Restore handing its roots to the connection it opens (review 2026-12-25: the test
+        built that connection by hand and passed with the fix taken out)."""
+        import shutil as sh
+        import bookedos
+        disk, where = S.stock("_a")
+        sess = S.Session(disk)
+        kit = self.td / "backups"
+        older = anyfw.BackupJob(S.Env(), S.Ui(), S.Edl(), kit, None, "", 0, 0, "gate", session_factory=S.connect(sess)).run()
+        away = self.td / "away" / older.name
+        away.parent.mkdir()
+        sh.move(str(older), str(away))
+        (kit / "another-tablet").mkdir()
+        (kit / "another-tablet" / self.MARK).write_bytes(anyfw.Recover.NOTE + b"unit: 214:77\n")    # surely not this unit's
+        ui = S.Ui(words=("RESTORE",))
+        env = S.Env()
+        env.loader, env.usb_probe = "l", dict
+        with mock.patch.object(anyfw.sessmod, "Session") as made:
+            made.return_value.open.side_effect = anyfw.sessmod.SessionError("the device is already running a flashing loader")
+            ok = anyfw.Recover(env, ui, S.Edl(), away, None, "", 0, 0, roots=[kit]).run()
+        self.assertFalse(ok)
+        said = "\n".join(ui.lines)
+        self.assertIn("do NOT let it start", said)
+        self.assertNotIn("Hold the tablet's POWER button", said)
+
+    def test_a_command_set_after_the_backup_stops_before_any_write(self):
+        """Finding 5 (round 5): misc is clean when the tablet connects but changes during the long backup. Unlock looks
+        again right before the first write and refuses. The tablet is not restarted on that doubt even when a later look
+        at misc finds no command, the backup is not named as the way back (one of the two reads is wrong), and nobody is
+        told a command "was there before this installer": none was seen."""
+        disk, where = S.stock("_b", unlocked=0)
+        real_take = anyfw.takecapture.take
+
+        def take(s, dest, d, tool, **kw):
+            out = real_take(s, dest, d, tool, **kw)
+            disk.write(where["misc"][0], b"\xAA" * 64)                  # misc changes after the backup is made and checked
+            return out
+        with mock.patch.object(anyfw.takecapture, "take", take), mock.patch.object(anyfw, "command_waiting", return_value=False):
+            got, ui, sess, u = self.unlock(disk, where)
+        self.assertEqual(got, "")
+        self.assertEqual(sess.writes, 0)
+        self.assertFalse(self.wrote_abl(disk, where))
+        self.assertEqual(sess.resets, 0, "a tablet whose misc read two ways must not be restarted")
+        said = "\n".join(ui.lines)
+        self.assertIn("misc did not read the same as in the backup", said)
+        self.assertTrue(u.backup_bad)
+        self.assertNotIn("choose Restore and pick", said)
+        self.assertNotIn("It was there before this installer", said)
+
+    def test_a_command_seen_only_at_the_second_look_stops_before_any_write(self):
+        """The second part of finding 5: misc equals the backup, and the look for a waiting command right before the
+        first write says one is there (True) or cannot say (None). Nothing is written and the tablet is not restarted."""
+        for second, words in ((True, "is waiting on it"), (None, "could not be read to rule out")):
+            with self.subTest(second=second):
+                disk, where = S.stock("_b", unlocked=0)
+                looks = []
+
+                def waiting(s, harmless=None):
+                    looks.append(1)
+                    return False if len(looks) != 2 else second          # clean at the start, not at the second look
+                with mock.patch.object(anyfw, "command_waiting", waiting):
+                    got, ui, sess, u = self.unlock(disk, where)
+                self.assertEqual(got, "")
+                self.assertEqual((sess.writes, sess.resets), (0, 0), "\n".join(ui.lines[-8:]))
+                self.assertFalse(self.mark_in_backup())
+                said = "\n".join(ui.lines)
+                self.assertIn("is now waiting", said)
+                self.assertIn(words, said)
+                self.assertFalse(u.backup_bad)                           # this backup is sound and stays the way back
+                for d in self.backups():
+                    import shutil as sh
+                    sh.rmtree(d)
+
+    def test_a_backup_unreadable_at_the_misc_check_is_not_recommended(self):
+        """Review 2026-12-25: the backup reopened and its lock state read, then its misc cannot be read. It is never
+        named as the way back, exactly as one that cannot be reopened."""
+        disk, where = S.stock("_b", unlocked=0)
+        realcap, moff = anyfw.capmod.Capture, where["misc"][0]
+
+        class Cap(realcap):
+            def read(self, off, n):
+                if off == moff:
+                    raise OSError("the capture cannot be read")
+                return super().read(off, n)
+        with mock.patch.object(anyfw.capmod, "Capture", Cap):
+            got, ui, sess, u = self.unlock(disk, where)
+        self.assertEqual(got, "")
+        self.assertEqual(sess.writes, 0)
+        self.assertTrue(u.backup_bad)
+        said = "\n".join(ui.lines)
+        self.assertIn("could not be read to check it", said)
+        self.assertNotIn("choose Restore and pick", said)
+        self.assertNotIn("The whole-tablet backup is", said)
+
+    def test_stops_after_the_write_say_restore_and_nothing_else(self):
+        """Review 2026-12-25: with the modified bootloader written the mark holds the tablet for a Restore, whether or
+        not it starts. No stop may say "run Unlock again" or "if it does not start" before that."""
+        for why, kw in (("no adb", {"present": "none"}), ("two on adb", {"present": "two"}), ("not a Go 7", {"model": "Palma"}),
+                        ("no fastboot", {"reboot_ok": False})):
+            with self.subTest(why=why):
+                disk, where = S.stock("_b", unlocked=0)
+                got, ui, sess, u = self.unlock(disk, where, **kw)
+                self.assertEqual(got, "")
+                self.assertTrue(self.wrote_abl(disk, where) and self.mark_in_backup())
+                said = "\n".join(ui.lines)
+                self.assertNotIn("If it does not start", said)
+                self.assertNotIn("does not start, choose", said)
+                self.assertIn("The modified bootloader is on this tablet", said)
+                self.assertIn("whether or not the tablet starts", said)
+                self.assertIn(f"Choose Restore and pick {u.backup}", said)
+                self.assertLess(said.index("Choose Restore and pick"), said.index("run Unlock again"))
+                import shutil as sh
+                for d in self.backups():
+                    sh.rmtree(d)
+
+    def test_an_unlock_without_a_confirmed_erase_says_restore_locks_it_again(self):
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where, erase_ok=False)
+        self.assertEqual(got, "")
+        said = "\n".join(ui.lines)
+        self.assertIn("erase of personal data was not confirmed", said)
+        self.assertIn("That LOCKS the bootloader again; run Unlock again after it", said)
+
+    def test_a_device_this_computer_may_not_open_is_called_that(self):
+        """Linux lists a fastboot device it has no permission for as "no permissions; see [...]" where the serial goes."""
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where, fb_serial="no permissions; see [http://developer.android.com/tools/device.html]")
+        self.assertEqual(got, "")
+        self.no_destructive_fastboot()
+        said = "\n".join(ui.lines)
+        self.assertIn("this computer is not allowed to use it", said)
+        self.assertNotIn("does not have this tablet's serial number", said)
+
+    def test_the_owner_is_told_about_fastboot_before_typing_the_word(self):
+        """Nothing can prove before the write that this computer sees a tablet in fastboot mode: it is said up front."""
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where, words=())
+        said = "\n".join(ui.lines)
+        self.assertIn("must also be able to see the tablet in FASTBOOT mode", said)
+        self.assertEqual(sess.writes, 0)
+
+    def test_a_refused_folder_flush_does_not_keep_the_unlocked_tablet_in_fastboot(self):
+        """Windows: the mark's file is removed and only the folder's flush is refused. The restart command that follows
+        the clearing must still be sent, and the owner is not told a file is left that is gone."""
+        disk, where = S.stock("_b", unlocked=0)
+        remove = anyfw.txlog.remove
+
+        def flush_refused(p):
+            remove(p)
+            if Path(p).name == self.MARK:
+                raise anyfw.txlog.DurabilityError("cannot flush folder")
+        with mock.patch.object(anyfw.txlog, "remove", flush_refused):
+            got, ui, sess, u = self.unlock(disk, where)
+        self.assertEqual(got, "unlocked", "\n".join(ui.lines[-10:]))
+        self.assertIn(("reboot",), self.fb_cmds)
+        self.assertFalse(u.marked)
+        self.assertNotIn("could not be removed", "\n".join(ui.lines))
+
+    def test_a_screen_failure_before_the_first_write_leaves_nothing_marked(self):
+        """Finding 6 (round 5): the mark goes right before the first byte, after the 'writing ...' line. A console failure
+        on that line leaves the tablet untouched and unmarked, with the backup offered."""
+        class Loud(S.Ui):
+            def info(self, s):
+                if "writing the modified bootloader" in str(s):
+                    raise OSError("screen")
+                self.lines.append(str(s))
+        disk, where = S.stock("_b", unlocked=0)
+        before = disk.copy()
+        got, ui, sess, u = self.unlock(disk, where, ui=Loud(words=("UNLOCK",)))
+        self.assertEqual(got, "")
+        self.assertEqual(sess.writes, 0)
+        self.assertTrue(disk.same(before))
+        self.assertFalse(u.marked)
+        self.assertFalse(self.mark_in_backup())
+        self.assertNotIn("counts as partly written", "\n".join(ui.lines))
+
+    def test_a_backup_that_cannot_be_reopened_is_not_recommended(self):
+        """Finding 7 (round 5): the just-made backup cannot be reopened to check it. It is never named as the way back."""
+        disk, where = S.stock("_b", unlocked=0)
+        realcap, dvoff = anyfw.capmod.Capture, where["devinfo"][0]
+
+        class Cap(realcap):
+            def read(self, off, n):
+                if off == dvoff and n == 4096:
+                    raise OSError("the capture cannot be read")
+                return super().read(off, n)
+        with mock.patch.object(anyfw.capmod, "Capture", Cap):
+            got, ui, sess, u = self.unlock(disk, where)
+        self.assertEqual(got, "")
+        self.assertFalse(self.wrote_abl(disk, where))
+        self.assertTrue(u.backup_bad)
+        self.assertIn("could not be reopened", "\n".join(ui.lines))
+        self.assertNotIn("choose Restore and pick", "\n".join(ui.lines))
+
+    def test_a_stuck_mark_on_a_whole_unlocked_tablet_does_not_advise_a_restore(self):
+        """Finding 8 (round 5): unlocked and wiped, the backup is good, but the mark cannot be removed. The tablet is
+        whole; a Restore would put the original locked bootloader back, so it must not be advised."""
+        disk, where = S.stock("_b", unlocked=0)
+        remove = anyfw.txlog.remove
+
+        def read_only(p):
+            if Path(p).name == self.MARK:
+                raise OSError("read-only")
+            remove(p)
+        with mock.patch.object(anyfw.txlog, "remove", read_only):
+            got, ui, sess, u = self.unlock(disk, where)                # yes_to False: no restore attempted
+        self.assertEqual(got, "unlocked")
+        self.assertTrue(u.marked)
+        text = "\n".join(ui.lines)
+        self.assertIn("unlocked and complete", text)
+        self.assertIn("Do NOT choose Restore", text)
+        self.assertNotIn("counts as partly written", text)
+        self.assertNotIn("puts everything back", text)
 
 
 if __name__ == "__main__":

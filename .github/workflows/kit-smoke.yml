@@ -58,8 +58,9 @@ jobs:
               cmd = [str(top / "Start on Mac.command")]      # run as a double-click runs it: by its own executable bit
           else:
               cmd = ["sh", str(top / "start-on-linux.sh")]
-          # the answers a person would give: fetch the loader, no to anything optional, then Quit
-          r = subprocess.run(cmd, input="y\nn\n5\n5\n\n\n", capture_output=True, text=True, timeout=1200)
+          # the answers a person would give: fetch the loader, no to anything optional, then Quit (7 since installer 3.23,
+          # whose 5 is the bootloader unlock)
+          r = subprocess.run(cmd, input="y\nn\n7\n7\n\n\n", capture_output=True, text=True, timeout=1200)
           out = r.stdout + r.stderr
           shown = out[-6000:]
           for secret in (url, *[part for part in url.split("/") if len(part) >= 16]):
