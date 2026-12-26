@@ -7,8 +7,20 @@
 #  2. A locked, verified boot state, exactly what phh's securize gave the LineageOS build.
 #  3. ro.debuggable stays 0 for the whole system (Play reads it). Root for adb comes from the
 #     bridge, which lifts it only while it restarts adbd as root (adbd reads it once, at start).
-RP=/system/bin/resetprop
-[ -x "$RP" ] || RP=/system/bin/resetprop_phh
+RPBIN=/system/bin/resetprop
+[ -x "$RPBIN" ] || RPBIN=/system/bin/resetprop_phh
+# A value of PROP_VALUE_MAX (92) bytes or more is a long property: bionic keeps it outside the prop_info and points to it.
+# resetprop overwriting one in place leaves that pointer bad, and every later walk of the property area (getprop with no
+# arguments, zygote64 at start) dies with SIGSEGV in prop_area::foreach_property (issue #16). On the Go Color 7 Gen II
+# the stock vendor, odm and bootimage fingerprints are 94 bytes ("GoColor7_2" is longer than the Go 7's model name), so
+# replacing them corrupted the area. Deleting such a property first and adding it fresh avoids it.
+rp() {
+  f=; [ "$1" = "-n" ] && { f=-n; shift; }
+  v=$(getprop "$1")
+  [ ${#v} -ge 92 ] && "$RPBIN" --delete "$1"
+  "$RPBIN" $f "$1" "$2"
+}
+RP=rp
 P=/system/etc/booxos/pif.env
 [ -f /data/local/onyx/pif.env ] && P=/data/local/onyx/pif.env
 [ -f "$P" ] && . "$P"
