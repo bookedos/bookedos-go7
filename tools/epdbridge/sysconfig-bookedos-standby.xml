@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- App Standby is on since 1.1.13 (it was off before, so an updated device has no history of use, and an app without
+     one counts as never used: Android then runs none of its background jobs). These two have small jobs of their own that
+     the person asked for by adding a feed or linking Libby. Doze still applies to them. -->
+<config>
+    <allow-in-power-save-except-idle package="com.bookedos.feeds" />
+    <allow-in-power-save-except-idle package="com.bookedos.reader" />
+</config>

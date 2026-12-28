@@ -44,6 +44,8 @@ class Engine(
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     /** Free bytes in the engine's own folder (a system payload is copied there before it is unpacked). */
     private val dataFree: () -> Long = { Long.MAX_VALUE },
+    /** How far a whole-system install is, in percent; told once for each new number. Never a reason to fail. */
+    private val progress: (Int) -> Unit = {},
 ) {
     enum class After { NOTHING, RESTART }
 
@@ -179,13 +181,19 @@ class Engine(
         if (release.unpackedSize > sw.spareBytes()) throw Refused("The new system is larger than the spare partition")
         if (release.size + ROOM_MARGIN > dataFree()) throw Refused("Not enough free space to check the update")
         val packed = File(work, "system.img.zst")
+        var told = -1
+        fun tell(p: Int) { if (p > told) { told = p; try { progress(p) } catch (_: Exception) {} } }
+        tell(0)
         if (copyExactly(src, packed, release.size) != release.sha256) throw Refused("The downloaded update does not match the update list")
         // the spare is not in use: whatever lands there before the checks pass changes nothing that runs
-        val written = try { packed.inputStream().buffered(1 shl 20).use { z -> Unpack.zstd(z, release.unpackedSize).use { sw.write(it, release.unpackedSize) } } }
+        tell(Progress.COPIED)
+        val counted = { Progress.Counted(packed.inputStream()) { tell(Progress.part(Progress.COPIED, Progress.UNPACKED, it, release.size)) } }
+        val written = try { counted().buffered(1 shl 20).use { z -> Unpack.zstd(z, release.unpackedSize).use { sw.write(it, release.unpackedSize) } } }
             catch (t: Throwable) { throw problem(t) }
         packed.delete()
         if (written != release.unpackedSha256) throw Refused("The new system does not match the update list")
-        if (sw.readBack(release.unpackedSize) != release.unpackedSha256) throw Refused("The new system did not read back correctly from the device")
+        val back = sw.readBack(release.unpackedSize) { tell(Progress.part(Progress.UNPACKED, 100, it, release.unpackedSize)) }
+        if (back != release.unpackedSha256) throw Refused("The new system did not read back correctly from the device")
         put(pendingFile, Json.write(linkedMapOf(
             "kind" to release.kind.word, "name" to release.name, "build" to release.build, "date" to release.date,
             "notes" to release.notes, "from_name" to was.name, "from_build" to was.build, "compile" to emptyList<String>(), "at" to now(),

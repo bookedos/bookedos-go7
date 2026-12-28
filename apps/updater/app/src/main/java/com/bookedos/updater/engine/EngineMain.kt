@@ -12,7 +12,9 @@ import com.bookedos.updater.core.Health
 import com.bookedos.updater.core.InstallCheck
 import com.bookedos.updater.core.Json
 import com.bookedos.updater.core.MetaSetter
+import com.bookedos.updater.core.Progress
 import com.bookedos.updater.core.Refused
+import com.bookedos.updater.core.Running
 import com.bookedos.updater.core.ScriptGuard
 import com.bookedos.updater.core.Staging
 import com.bookedos.updater.core.SystemSwap
@@ -107,6 +109,7 @@ object EngineMain {
             // the image's own first key list; never under the development override, which has its own root
             bakedKeys = if (channel?.dev == true) null else try { File("$ETC/keys.json").readBytes() } catch (_: Exception) { null },
             dataFree = { STATE.usableSpace },
+            progress = { tellProgress(it) },
         )
         when (command) {
             "boot" -> boot(engine)
@@ -119,9 +122,13 @@ object EngineMain {
     private fun boot(engine: Engine) {
         val result = engine.boot({ healthy() }, hold = File(DEV, "hold-ok").exists())
         log("boot: ${result.after}, state ${engine.status()["state"]}, version ${engine.version()?.name}, last ${engine.history().lastOrNull()?.let { "${it["result"]} ${it["name"]}" }}")
-        if (result.after == Engine.After.RESTART) { publish(engine); restart(); return }
+        // an install a restart cut off is answered here, and its last percent goes: its request file is long gone
+        val cut = running.cutOff()
+        val cutWords = if (cut != null) "The installation was interrupted before it finished. Try again." else null
+        if (cut != null) { log("install $cut was interrupted"); dropProgress() }
+        if (result.after == Engine.After.RESTART) { publish(engine, cut, cutWords); restart(); return }
         answerInstallCheck(engine)
-        publish(engine)
+        publish(engine, cut, cutWords)
         // tell the app, so it can say what happened without being opened
         exec("/system/bin/cmd", "activity", "broadcast", "--user", "0", "-n", "$PKG/.EngineReceiver", "-a", "$PKG.ENGINE_STATUS")
         for (p in result.compile) log("compile $p: " + execFor(COMPILE_MS, "/system/bin/cmd", "package", "compile", "-m", "speed", "-f", p).second.lines().lastOrNull())
@@ -200,6 +207,8 @@ object EngineMain {
                 val id = (request?.get("id") as? String)?.takeIf { ID.matches(it) } ?: continue
                 val action = request["action"] as? String
                 var error: String? = null
+                installing = id; installingSince = System.nanoTime()
+                if (action == "install" || action == "install-staged") running.start(id)
                 when (action) {
                     "observe" -> error = try {
                         val updates = appDir("files", "updates") ?: throw Refused("The update list is missing")
@@ -241,6 +250,8 @@ object EngineMain {
                 // the action is the app's text: only a known word goes into the log
                 log("request ${action?.takeIf { it in ACTIONS } ?: "unknown"}: ${error ?: "ok"}")
                 publish(engine, id, error)
+                installing = null
+                running.end(); dropProgress()
             }
         } finally {
             requests.close()
@@ -248,18 +259,43 @@ object EngineMain {
         if (restart) restart()
     }
 
+    private const val PROGRESS = "progress.json"
+    /** The request being handled, named in progress.json so the page never shows another install's numbers. */
+    private var installing: String? = null
+    private var installingSince = 0L
+
+    /** The same, in the engine's own folder, so the next start knows of an install that was cut off. */
+    private val running = Running(File(STATE, "installing"))
+    private fun dropProgress() { appDir("files")?.use { try { Os.remove(path(it) + "/$PROGRESS") } catch (_: Exception) {} } }
+
+    /** How far the install is, for the page: its request, the percent, and the minutes left once that can be said. */
+    private fun tellProgress(percent: Int) {
+        val id = installing ?: return
+        try {
+            val left = Progress.minutesLeft(percent, (System.nanoTime() - installingSince) / 1_000_000)
+            putForApp(PROGRESS, Json.write(linkedMapOf("id" to id, "percent" to percent.toLong(), "minutes_left" to left?.toLong())).toByteArray(), sync = false)
+        } catch (e: Exception) { log("progress: ${e.message}") }
+    }
+
+    private fun publish(engine: Engine, handled: String? = null, error: String? = null) {
+        val status = LinkedHashMap(engine.status(handled, error))
+        installCheck()?.let { status["install_check"] = it }
+        unwellNote()?.let { status["unwell"] = it }
+        putForApp("status.json", Json.write(status).toByteArray())
+    }
+
     /**
-     * Writes the status where the app reads it, as the app's own file. The file is made new in the app's folder
+     * Writes a file where the app reads it, as the app's own file. The file is made new in the app's folder
      * (O_EXCL: a link or anything else already under that name makes the open fail, it is never followed), given its
      * owner and label through the open file, and renamed into place. It cannot be made in the engine's own folder and
      * moved over: the two folders are encrypted with different keys, and the kernel refuses that move (EXDEV).
      */
-    private fun publish(engine: Engine, handled: String? = null, error: String? = null) {
+    private fun putForApp(name: String, bytes: ByteArray, sync: Boolean = true) {
         val home = appDir() ?: return
         val files = appDir("files")
         try {
             if (files == null) return
-            val tmp = path(files) + "/status.json.tmp"
+            val tmp = path(files) + "/$name.tmp"
             try { Os.remove(tmp) } catch (_: Exception) {}
             val fd = Os.open(tmp, OsConstants.O_WRONLY or OsConstants.O_CREAT or OsConstants.O_EXCL or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC, 384)
             try {
@@ -267,17 +303,13 @@ object EngineMain {
                 Os.fchown(fd, owner.st_uid, owner.st_gid)
                 Os.fchmod(fd, 384)                                                // 0600
                 ParcelFileDescriptor.dup(fd).use { Os.setxattr(path(it), "security.selinux", Os.getxattr(path(home), "security.selinux"), 0) }
-                val status = LinkedHashMap(engine.status(handled, error))
-                installCheck()?.let { status["install_check"] = it }
-                unwellNote()?.let { status["unwell"] = it }
-                val bytes = Json.write(status).toByteArray()
                 var at = 0
                 while (at < bytes.size) at += Os.write(fd, bytes, at, bytes.size - at)
-                Os.fsync(fd)
+                if (sync) Os.fsync(fd)
             } finally {
                 Os.close(fd)
             }
-            Os.rename(tmp, path(files) + "/status.json")
+            Os.rename(tmp, path(files) + "/$name")
         } finally {
             files?.close(); home.close()
         }

@@ -19,10 +19,18 @@ import org.robolectric.annotation.Config
 class ThemeTest {
     private val ctx: Context get() = ApplicationProvider.getApplicationContext()
 
+    @Test fun withNothingChosenItFollowsTheSystem() {
+        assertEquals(Prefs.THEME_SYSTEM, Prefs(ctx).theme)
+        RuntimeEnvironment.setQualifiers("+night"); assertTrue(Prefs(ctx).darkMode)
+        RuntimeEnvironment.setQualifiers("+notnight"); assertFalse(Prefs(ctx).darkMode)
+        assertEquals("looking saves nothing", Prefs.THEME_SYSTEM, Prefs(ctx).theme)
+    }
+
     @Test fun theOldDarkAppValueIsTheThemeUntilOneIsSaved() {
-        val p = Prefs(ctx)
-        assertEquals(Prefs.THEME_LIGHT, p.theme)
-        ctx.getSharedPreferences("reader", Context.MODE_PRIVATE).edit().putBoolean("darkMode", true).commit()
+        val saved = ctx.getSharedPreferences("reader", Context.MODE_PRIVATE)
+        saved.edit().putBoolean("darkMode", false).commit()
+        assertEquals(Prefs.THEME_LIGHT, Prefs(ctx).theme)
+        saved.edit().putBoolean("darkMode", true).commit()
         assertEquals(Prefs.THEME_DARK, Prefs(ctx).theme)
         assertTrue(Prefs(ctx).darkMode)
     }

@@ -41,8 +41,8 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         body.removeAllViews()
         section("Updating")
         val iv = Settings.interval(host)
-        val ivName = mapOf(30 to "Every 30 minutes", 60 to "Every hour", 180 to "Every 3 hours", 0 to "By hand")
-        choice("Update", ivName[iv] ?: "Every hour", ivName.map { (m, n) -> n to { Settings.put(host, "interval", m); RefreshJob.schedule(host) } })
+        val ivName = mapOf(30 to "Every 30 minutes", 60 to "Every hour", 180 to "Every 3 hours", 360 to "Every 6 hours", 0 to "By hand")
+        choice("Update", ivName[iv] ?: "Every 6 hours", ivName.map { (m, n) -> n to { Settings.put(host, "interval", m); RefreshJob.schedule(host) } })
         toggle("Only on Wi-Fi", Settings.wifiOnly(host), "wifi_only") { RefreshJob.schedule(host) }
         toggle("Download article text ahead", Settings.aheadTexts(host), "ahead")
         toggle("Pictures", Settings.pictures(host), "pictures")

@@ -121,6 +121,15 @@
         <!-- Toggled by the display service when Dark theme changes (epdbridge.c icon_refresh, 2026-10-12): the launcher keeps
              each icon as it drew it, and a change to this package has it draw ours again in the theme's colours. Never
              shown (no launcher entry), never started (not exported). -->
+        <!-- "Wallpaper" on the home screen's long-press menu (Android's SET_WALLPAPER) and in Settings (by name, the Settings
+             overlay's config_wallpaper_picker_class): the Pictures page. Android's own Wallpaper & style app is not in the
+             image since 2026-12-27. -->
+        <activity-alias android:name=".WallpaperActivity" android:targetActivity=".MainActivity" android:exported="true" android:label="Wallpaper">
+            <intent-filter>
+                <action android:name="android.intent.action.SET_WALLPAPER" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
         <activity-alias android:name=".IconRefresh" android:targetActivity=".MainActivity" android:exported="false" android:enabled="true" />
     </application>
 </manifest>

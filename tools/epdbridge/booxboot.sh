@@ -99,6 +99,16 @@ if [ ! -f /data/local/onyx/epd.override ] && [ -f /system/etc/booxos/epd.overrid
   restorecon -R /data/local/onyx 2>/dev/null
   echo "booxboot: display service settings seeded from /system/etc/booxos/epd.override" > /dev/kmsg
 fi
+# The file seeded up to 1.1.12 had the display service's trace on (measurement only). Off once on a device that updates; a
+# trace turned on by hand after that stays.
+if [ -f /data/local/onyx/epd.override ] && [ ! -f /data/local/onyx/.trace-off ]; then
+  if grep -qx 'trace=1' /data/local/onyx/epd.override; then
+    cp -p /data/local/onyx/epd.override /data/local/onyx/epd.override.tmp && sed 's/^trace=1$/trace=0/' /data/local/onyx/epd.override > /data/local/onyx/epd.override.tmp \
+      && mv /data/local/onyx/epd.override.tmp /data/local/onyx/epd.override
+    restorecon /data/local/onyx/epd.override 2>/dev/null
+  fi
+  : > /data/local/onyx/.trace-off
+fi
 
 # The display settings (2026-11-14, the official image): with no config at all (a fresh /data), the display service's
 # fallback file gets the tuned defaults, so pen, settle, engine and sleep behave as on the device they were tuned on until

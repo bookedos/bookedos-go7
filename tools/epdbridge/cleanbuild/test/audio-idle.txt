@@ -1,0 +1,58 @@
+Output thread 0xb4000077e829c790, name AudioOut_D, tid 2418, type 0 (MIXER):
+  Standby: yes
+  Standby delay ns=3000000000
+      Standby: yes
+  FastMixer thread 0xb4000077e822d3f0 tid=2417  FastMixer command=COLD_IDLE writeSequence=0 framesWritten=0
+Output thread 0xb4000077e801a790, name AudioOut_15, tid 2421, type 0 (MIXER):
+  Standby: yes
+  Standby delay ns=3000000000
+      Standby: yes
+  FastMixer thread 0xb4000077e7f6d3f0 tid=2420  FastMixer command=COLD_IDLE writeSequence=0 framesWritten=0
+Output thread 0xb4000077e5980790, name AudioOut_1D, tid 2423, type 0 (MIXER):
+  Standby: yes
+  Standby delay ns=3000000000
+      Standby: yes
+Output thread 0xb4000077e555e790, name AudioOut_2D, tid 2431, type 0 (MIXER):
+  Standby: yes
+  Standby delay ns=3000000000
+      Standby: yes
+  FastMixer thread 0xb4000077e7e013f0 tid=2430  FastMixer command=COLD_IDLE writeSequence=0 framesWritten=0
+Output thread 0xb4000077e52a3790, name AudioOut_35, tid 2432, type 0 (MIXER):
+  Standby: yes
+  Standby delay ns=3000000000
+      Standby: yes
+Output thread 0xb4000077e4159790, name AudioOut_3D, tid 2434, type 0 (MIXER):
+  Standby: yes
+  Standby delay ns=3000000000
+      Standby: yes
+  FastMixer thread 0xb4000077e43bb3f0 tid=2433  FastMixer command=COLD_IDLE writeSequence=0 framesWritten=0
+Historical Thread Log 12-27 21:04:47.288 - 
+- Output thread 0xb4000075f24cf820, name AudioOut_25, tid 2428, type 4 (OFFLOAD):
+-   Standby: yes
+-   Standby delay ns=1000000000
+-       Standby: yes
+Historical Thread Log 12-27 21:04:47.411 - 
+- Input thread 0xb4000077e7fc9a38, name AudioIn_E, tid 2448, type 3 (RECORD):
+-   Standby: no
+-       Standby: yes
+Historical Thread Log 12-27 21:04:47.414 - 
+- Input thread 0xb4000077e7fc9a38, name AudioIn_16, tid 2451, type 3 (RECORD):
+-   Standby: no
+-       Standby: yes
+Historical Thread Log 12-27 21:04:47.427 - 
+- Input thread 0xb4000077e7fc9a38, name AudioIn_1E, tid 2454, type 3 (RECORD):
+-   Standby: no
+-       Standby: yes
+Historical Thread Log 12-27 21:04:47.440 - 
+- Input thread 0xb4000077e7fc9a38, name AudioIn_26, tid 2458, type 3 (RECORD):
+-   Standby: no
+-       Standby: yes
+Historical Thread Log 12-27 21:04:47.452 - 
+- Input thread 0xb4000077e7fc9a38, name AudioIn_2E, tid 2460, type 3 (RECORD):
+-   Standby: no
+  Patch 12: No software bridge (thread 0x0 => thread 0x0) thread 0xb4000077e82e0fe8 num sinks (1) first device type 00000002
+  Patch 20: No software bridge (thread 0x0 => thread 0x0) thread 0xb4000077e805efe8 num sinks (1) first device type 00000002
+  Patch 28: No software bridge (thread 0x0 => thread 0x0) thread 0xb4000077e59c4fe8 num sinks (1) first device type 00000002
+  Patch 36: No software bridge (thread 0x0 => thread 0x0) thread 0xb4000077e55a2fe8 num sinks (1) first device type 00010000
+  Patch 44: No software bridge (thread 0x0 => thread 0x0) thread 0xb4000077e52e7fe8 num sinks (1) first device type 00000002
+  Patch 52: No software bridge (thread 0x0 => thread 0x0) thread 0xb4000077e419dfe8 num sinks (1) first device type 00010000

@@ -80,6 +80,9 @@ class Store(val db: SQLiteDatabase) {
 
     fun setFeed(id: Long, values: ContentValues) { db.update("feeds", values, "id = ?", arrayOf(id.toString())) }
     fun unsubscribe(id: Long) { db.delete("feeds", "id = ? AND kind = 'feed'", arrayOf(id.toString())) }
+    /** Whether there is anything to refresh: a feed (the Saved list is not one) or a sync account. */
+    fun hasSources(): Boolean = db.rawQuery("SELECT EXISTS(SELECT 1 FROM feeds WHERE kind = 'feed') OR EXISTS(SELECT 1 FROM accounts WHERE id != ?)",
+        arrayOf(Db.LOCAL.toString())).use { it.moveToFirst() && it.getInt(0) != 0 }
     fun savedFeedId(): Long = db.rawQuery("SELECT id FROM feeds WHERE kind = 'saved' LIMIT 1", null).use { it.moveToFirst(); it.getLong(0) }
 
     // ------------------------------------------------------------------ counts

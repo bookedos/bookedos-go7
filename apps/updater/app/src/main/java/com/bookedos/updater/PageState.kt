@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.bookedos.updater
 
+import com.bookedos.updater.core.Progress
 import java.text.DateFormat
 import java.time.Instant
 import java.util.Date
@@ -60,6 +61,8 @@ data class PageState(
             /** The channel's feeds and the one picked. */
             val feeds: List<String> = emptyList(),
             val feed: String? = null,
+            /** Minutes left of the download or install, once that can be said. */
+            val minutesLeft: Int? = null,
         )
 
         fun of(i: Input): PageState {
@@ -111,12 +114,14 @@ data class PageState(
                 }
                 i.phase == Phase.DOWNLOADING && offered != null -> {
                     heading = "Downloading ${i.percent / 10 * 10}%"
-                    lines = listOf("BookedOS $offered, ${size(i.offeredSize)}")
+                    lines = listOfNotNull("BookedOS $offered, ${size(i.offeredSize)}", i.minutesLeft?.let { Progress.words(it) })
                     notes = i.offeredNotes
                 }
                 i.phase == Phase.INSTALLING -> {
-                    heading = working?.let { "Installing BookedOS $it" } ?: "Installing the update"
-                    lines = listOf("This can take up to 45 minutes. Keep the device on.")
+                    // percent 0: the engine has not said yet
+                    heading = if (i.percent > 0) "Installing ${i.percent / Work.STEP * Work.STEP}%" else working?.let { "Installing BookedOS $it" } ?: "Installing the update"
+                    lines = if (i.percent > 0) listOfNotNull(working?.let { "BookedOS $it" }, "${i.minutesLeft?.let { Progress.words(it) } ?: "This can take up to 45 minutes."} Keep the device on.")
+                        else listOf("This can take up to 45 minutes. Keep the device on.")
                     notes = if (offered != null) i.offeredNotes else null
                 }
                 offered != null -> {

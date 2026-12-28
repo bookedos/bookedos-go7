@@ -1082,12 +1082,12 @@ class UnlockBootloader(Gate):
     def runners(self, sess, present="one", brand="Onyx", model="Go7", brand_ok=True, unlocked="true", critical="true",
                 info=None, erase_ok=True, reboot_ok=True, fb_reboot_ok=True, info_ok=True, fb_runnable=True, fb_serial=SER,
                 adb_serial=SER, reboot_lost=False, edl_ack_ok=True,
-                fb_two=False, others=lambda tool, asked: "", list_ok=True, on_edl=lambda: None):
+                fb_two=False, others=lambda tool, asked: "", list_ok=True, on_edl=lambda: None, switch=()):
         """A fake tablet for the adb/fastboot phases, tied to the pretend one: nothing is on adb while it is in EDL mode
         (until its connection was restarted), and it is in fastboot only once adb has sent it there.
         others(tool, asked): what else that tool lists, at its asked-th question. on_edl: runs at `adb reboot edl`."""
         seen, asked = [], {"adb": 0, "fb": 0}
-        state = {"rebooted": False}
+        state = {"rebooted": False, "switch": list(switch)}
 
         def listed(tool, mine):
             asked[tool] += 1
@@ -1104,7 +1104,9 @@ class UnlockBootloader(Gate):
             if args[:1] == ["-s"] and "shell" in args:
                 if not brand_ok:
                     return (False, "error: device onyx Go7 offline\n")
-                return (True, {"ro.product.vendor.brand": brand, "ro.product.vendor.model": model}.get(args[-1], "") + "\n")
+                told = state["switch"].pop(0) if args[-1] == "sys.oem_unlock_allowed" and state["switch"] else "1"
+                return (True, {"ro.product.vendor.brand": brand, "ro.product.vendor.model": model, "sys.boot_completed": "1",
+                               "sys.oem_unlock_allowed": told}.get(args[-1], "") + "\n")
             if args[:1] == ["-s"] and list(args[-2:]) == ["reboot", "bootloader"]:
                 state["rebooted"] = reboot_ok or reboot_lost      # reboot_lost: it went, only the answer did not arrive
                 return (reboot_ok, "" if reboot_ok else "error: closed\n")
@@ -1209,6 +1211,193 @@ class UnlockBootloader(Gate):
             if tuple(raw[2:]) in destructive:
                 self.assertEqual(raw[:2], ("-s", self.SER), f"{raw} did not target the tablet by serial")
         self.assertTrue(any(tuple(r[2:]) == ("erase", "userdata") for r in self.fb_raw), "no erase was issued")
+
+    # ---- the OEM unlocking switch (3.24) ----
+    def test_the_switch_off_stops_before_the_backup(self):
+        """BK-YZ9QAB (2026-12-27): a whole backup and both bootloader writes, then "Flashing Unlock is not allowed". The
+        switch is read as the bootloader reads it, so also a tablet that came by the cable is stopped in time."""
+        for oem in (0, 2):                   # the bootloader looks at the lowest bit only
+            with self.subTest(oem=oem):
+                disk, where = S.stock("_b", unlocked=0, oem=oem)
+                before = disk.copy()
+                got, ui, sess, u = self.unlock(disk, where)
+                self.assertEqual(got, "")
+                self.nothing_written(sess, disk, before)
+                self.assertFalse(self.backups(), "it backed up a tablet that cannot be unlocked yet")
+                self.assertEqual(sess.resets, 1, "the untouched tablet was not started again")
+                self.assertEqual(u.done, ["switch_off"])
+                self.assertIn("OEM unlocking is off on this tablet", " | ".join(ui.bads))
+
+    def test_an_unlocked_tablet_is_not_asked_for_the_switch(self):
+        disk, where = S.stock("_b", unlocked=1, oem=0)
+        got, ui, sess, u = self.unlock(disk, where)
+        self.assertEqual(u.done, ["already"])
+
+    LOCKS = "User State:\n  User 0\n    Quality: 0\n    CredentialType: {}\n    SeparateChallenge: false\n"
+
+    def switch(self, answers, dev="on", lock="None", locked="1", booted="1", model="Go7", gone=(), closed=0, fails=(), clock=None):
+        """Unlock's look at a tablet in Android, asked once per answer (None: the call failed). dev: "on"/"off", or the look
+        (from 0) at which the owner's taps turned Developer options on. gone: the looks before which the cable was out.
+        closed: how many times their page is still the disabled one. fails: pages whose opening fails.
+        Every command is recorded in order; anything not expected here fails the test."""
+        did, look, shut, state = [], [-1], [closed], {"dev": dev == "on"}
+
+        def adb(args):
+            self.assertEqual(args[:3], ["-s", self.SER, "shell"], f"an unexpected command: {args}")
+            cmd = args[3:]
+            if cmd[0] == "getprop":
+                a = answers[look[0]]
+                said = {"sys.oem_unlock_allowed": a, "ro.boot.flash.locked": locked, "sys.boot_completed": booted,
+                        "ro.product.vendor.brand": "Onyx", "ro.product.vendor.model": model}[cmd[1]]
+                return (said is not None, (said or "") + "\n")
+            if cmd == ["settings", "get", "global", "development_settings_enabled"]:
+                if isinstance(dev, int) and look[0] >= dev:
+                    state["dev"] = True
+                return (True, "1\n" if state["dev"] else "null\n")
+            if cmd == ["settings", "put", "global", "development_settings_enabled", "1"]:
+                did.append("developer options on")
+                state["dev"] = True
+                return (True, "")
+            if cmd == ["dumpsys", "lock_settings"]:
+                return (lock is not None, self.LOCKS.format(lock) if lock is not None else "")
+            if cmd[:3] == ["cmd", "package", "resolve-activity"]:
+                shut[0] -= 1
+                return (True, "com.android.settings/" + (".development.DevelopmentSettingsDisabledActivity" if shut[0] >= 0 else
+                                                         ".Settings$DevelopmentSettingsDashboardActivity") + "\n")
+            page = {"android.settings.DEVICE_INFO_SETTINGS": "about",
+                    "android.settings.APPLICATION_DEVELOPMENT_SETTINGS": "developer"}.get(cmd[-1])
+            self.assertEqual((cmd[:3], len(cmd)), (["am", "start", "-a"], 4), f"an unexpected command: {args}")
+            self.assertTrue(page, f"an unexpected page: {args}")
+            did.append(page + (" failed" if page in fails else ""))
+            return (True, "Error: Activity not started\n" if page in fails else "Starting: Intent\n")
+        edl = S.Edl()
+        u = anyfw.Unlock(S.Env(), S.Ui(), edl, self.td, self.td, None, "", 0, 0, "gate", adb_runner=adb)
+        said, now = [], [1000.0]
+        with mock.patch("anyfw.time.time", lambda: now[0]):
+            for i in range(len(answers)):
+                look[0] = i
+                now[0] += clock or 1
+                edl.android_gone = i in gone
+                said.append(u._switch_on(self.SER))
+        return said, did, u
+
+    def test_the_pages_open_in_order_and_once(self):
+        """Android opens Developer options only once an open settings page has seen them on: on first, About, then the page."""
+        said, did, u = self.switch(["0"] * 6 + ["1"], dev="off")
+        self.assertEqual(said, [False] * 6 + [True])
+        self.assertEqual(did, ["developer options on", "about", "developer"])
+        self.assertEqual(u.switch_page, "on")
+        self.assertNotIn("Build number", "\n".join(u.ui.lines))
+        self.assertEqual(self.switch(["0"] * 6)[1], ["about", "developer"])            # on already: not set again
+
+    def test_a_screen_lock_leaves_developer_options_to_the_owner(self):
+        """Android asks for the PIN at the 7th tap on Build number. The installer must not go round that question; when the
+        lock is not known it counts as set."""
+        for lock in ("Pin", "PATTERN", "Password", None, "None\n    CredentialType: Pin"):
+            with self.subTest(lock=lock):
+                said, did, u = self.switch(["0"] * 6 + ["1"], dev="off", lock=lock)
+                self.assertEqual(did, ["about"])
+                self.assertEqual("\n".join(u.ui.lines).count("'Build number' 7 times"), 1)
+                said, did, u = self.switch(["0"] * 6 + ["1"], dev=3, lock=lock)         # the owner tapped and answered
+                self.assertEqual((said[-1], did), (True, ["about", "developer"]))
+
+    def test_the_page_is_opened_only_once_it_is_enabled(self):
+        """Opened a moment too early, Android 13 shows a "please enable developer options first" note and nothing else."""
+        self.assertEqual(self.switch(["0"] * 5, closed=2)[1], ["about", "developer"])
+        said, did, u = self.switch(["0"] * 3, closed=2)
+        self.assertEqual((did, u.switch_page), (["about"], "about"))
+        said, did, u = self.switch(["0"] * 40, closed=99)                                # never: the owner is told, once
+        self.assertEqual((did, "\n".join(u.ui.lines).count("the page has not opened yet")), (["about"], 1))
+
+    def test_a_page_that_does_not_open_is_not_said_to_be_there(self):
+        said, did, u = self.switch(["0"] * 4, fails=("developer",))
+        self.assertEqual((did, u.switch_page), (["about"] + ["developer failed"] * 3, "about"))
+        self.assertNotIn("the tablet shows Developer options", "\n".join(u.ui.lines))
+
+    def test_the_pages_open_again_only_after_the_cable_was_out(self):
+        """And at most three times more: never over and over on top of what the owner is doing."""
+        self.assertEqual(self.switch(["0"] * 6, gone=(0, 3))[1], ["about", "developer"] * 2)
+        self.assertEqual(self.switch(["0"] * 9, clock=60)[1], ["about", "developer"], "a slow computer is not a cable that was out")
+        self.assertEqual(self.switch(["0"] * 20, gone=range(20))[1], ["about"] * 4 + ["developer"])
+
+    def test_once_the_owner_is_on_the_page_only_a_clear_answer_goes_on(self):
+        """A failed call would otherwise restart the tablet under their hands."""
+        said, did, u = self.switch(["0", "0", None, "", "0", "1"])
+        self.assertEqual((said, did), ([False] * 5 + [True], ["about", "developer"]))
+        self.assertEqual("\n".join(u.ui.lines).count("OEM unlocking is on"), 1)
+
+    def test_a_tablet_that_does_not_need_the_switch_goes_on(self):
+        for answers, locked in ((["1"], "1"), ([""], "1"), ([None], "1"), (["0"], "0")):   # on, not told, no answer, unlocked
+            with self.subTest(answers=answers, locked=locked):
+                said, did, u = self.switch(answers, locked=locked)
+                self.assertEqual((said, did), ([True], []))
+        for booted in ("", None):                                                         # Android is still starting
+            self.assertEqual(self.switch([""], booted=booted)[:2], ([False], []))
+
+    def test_another_boox_is_left_alone(self):
+        with self.assertRaisesRegex(anyfw.Stop, "not a Boox Go 7"):
+            self.switch(["0"], model="Palma2")
+        self.assertEqual(self.switch(["0"] * 3, model=None)[:2], ([False] * 3, []))        # no answer is no identity
+
+    def test_stopping_at_the_switch_says_what_stays_on(self):
+        disk, where = S.stock("_b", unlocked=0)
+        for how in (KeyboardInterrupt, None):
+            with self.subTest(how=how):
+                edl = S.Edl()
+
+                def wait(*_, **__):
+                    edl.before_switch.__self__.switch_page = "developer"
+                    if how:
+                        raise how
+                    return False
+                edl.wait = wait
+                ui = S.Ui(words=("UNLOCK",))
+                try:
+                    self.unlock(disk, where, edl=edl, ui=ui)
+                except KeyboardInterrupt:
+                    pass
+                text = " ".join(ui.lines + ui.bads)
+                self.assertIn("turn it off again", text)
+                self.assertNotIn("nothing was changed", text)
+                self.assertIsNone(edl.before_switch)
+
+    def test_the_tablet_stays_in_android_until_the_switch_is_on(self):
+        """The real connection object: it asks at every look, sends nothing meanwhile, shows no cable steps, and forgets
+        the question when the wait is over (Install and Back up use the same object)."""
+        disk, where = S.stock("_b", unlocked=0)
+        sent, looks = [], []
+        edl = self.real_edl(lambda: self.SER, sent, [self.ADB_ON] * 5 + [self.EDL_ON])
+
+        def look(u, serial):
+            self.assertEqual(sent, [], "it was sent to EDL mode while the switch was off")
+            looks.append(serial)
+            return len(looks) > 3
+        with mock.patch("bookedos.time.sleep"), mock.patch("bookedos.diag.device", return_value=[]), \
+                mock.patch.object(anyfw.Unlock, "_switch_on", look):
+            got, ui, sess, u = self.unlock(disk, where, edl=edl)
+        self.assertEqual(got, "unlocked", "\n".join(ui.lines[-15:]))
+        self.assertEqual((looks, sent), ([self.SER] * 4, [self.SER]))
+        self.assertIsNone(edl.before_switch)
+        self.assertNotIn("EDL cable straight", "\n".join(edl.ui.lines))
+
+    def test_the_real_look_inside_the_real_wait(self):
+        disk, where = S.stock("_b", unlocked=0)
+        sent = []
+        edl = self.real_edl(lambda: self.SER, sent, [self.ADB_ON] * 6 + [self.EDL_ON])
+        with mock.patch("bookedos.time.sleep"), mock.patch("bookedos.diag.device", return_value=[]):
+            got, ui, sess, u = self.unlock(disk, where, edl=edl, switch=["0", "0", "0", ""])
+        self.assertEqual(got, "unlocked", "\n".join(ui.lines[-15:]))
+        self.assertEqual((sent, u.switch_page), ([self.SER], "on"))
+        opened = [a[-1] for k, a in self.seen if k == "adb" and "start" in a]
+        self.assertEqual(opened, ["android.settings.DEVICE_INFO_SETTINGS"])     # Developer options never came on here
+        self.assertIn("waiting for the switch", "\n".join(edl.ui.lines))
+
+    def test_the_instructions_name_both_switches(self):
+        text = " ".join(" ".join(anyfw.UNLOCK_INTRO + anyfw.SWITCH_STEPS).split())
+        for words in ("USB debug mode", "OEM unlocking", "tap Enable", "Developer options"):
+            self.assertIn(words, text)
+        import bookedos
+        self.assertIn("OEM unlocking", " ".join(bookedos.LOCKED_HELP))
 
     # ---- gates before any write ----
     def test_a_wrong_checksum_writes_nothing(self):
@@ -1324,6 +1513,74 @@ class UnlockBootloader(Gate):
         self.assertNotIn("did not accept the command to enter the bootloader", text)
         self.assertIn("so whether the tablet tried is not known", text)       # the stop is fastboot's wait, not the answer
         self.assertIn(("fb", ("devices",)), self.seen, "fastboot was not waited for after the unanswered command")
+
+    # ---- looking for fastboot mode again (3.24, a user's log of 2026-12-28) ----
+    def looked(self, answer, hidden=0, android=0):
+        """An unlock whose tablet is not seen in fastboot mode for the first `hidden` looks, or that starts Android
+        instead after the first `android` commands. answer(question, count) answers the questions about looking again."""
+        disk, where = S.stock("_b", unlocked=0)
+        sess, ui = S.Session(disk), S.Ui(words=("UNLOCK",))
+        ui.questions, state = [], {"looks": 0, "sent": 0, "adb": 0}
+        ui.yes = lambda q, default="y": (ui.questions.append(q), "again" in q and answer(q, len(ui.questions)))[1]
+        adb, fb, seen = self.runners(sess)
+
+        def adb2(args):
+            if list(args[-2:]) == ["reboot", "bootloader"]:
+                state["sent"], state["adb"] = state["sent"] + 1, 0
+            elif args == ["devices"] and state["sent"]:
+                state["adb"] += 1
+                back = state["sent"] <= android and state["adb"] > 1     # it leaves USB first, then Android is up
+                return (True, "List of devices attached\n" + (f"{self.SER}\tdevice\n" if back else ""))
+            return adb(args)
+
+        def fb2(args):
+            if args == ["devices"] and state["sent"] and (state["looks"] < hidden or state["sent"] <= android):
+                return (True, "")
+            return fb(args)
+        look = anyfw.Unlock._wait_fastboot_serial
+
+        def counted(u, *a):
+            got = look(u, *a)
+            state["looks"] += 1
+            return got
+        with mock.patch.object(self, "runners", return_value=(adb2, fb2, seen)), \
+                mock.patch.object(anyfw.Unlock, "_wait_fastboot_serial", counted):
+            got, ui, sess, u = self.unlock(disk, where, sess=sess, ui=ui)
+        return got, ui, u, state
+
+    def test_a_tablet_seen_only_after_another_port_is_unlocked_without_a_restore(self):
+        got, ui, u, state = self.looked(lambda q, n: True, hidden=2)
+        self.assertEqual(got, "unlocked", "\n".join(ui.lines[-12:]))
+        self.assertEqual((state["looks"], state["sent"]), (3, 1))
+        self.assertIn("USB 2 hub", "\n".join(ui.lines))
+        self.assertFalse(self.mark_in_backup())
+
+    def test_no_or_too_many_looks_end_as_before_with_nothing_sent(self):
+        for answer, looks in ((lambda q, n: False, 1), (lambda q, n: n < 2, 2), (lambda q, n: True, anyfw.Unlock.FASTBOOT_LOOKS)):
+            got, ui, u, state = self.looked(answer, hidden=99)
+            self.assertEqual((got, state["looks"], state["sent"]), ("", looks, 1))
+            self.assertIn("no_fastboot", u.done)
+            self.no_destructive_fastboot()
+            self.assertTrue((u.backup / self.MARK).exists())
+            (u.backup / self.MARK).unlink()      # the next round starts clean
+
+    def test_a_closed_input_does_not_look_on_and_on(self):
+        with mock.patch.object(S.Ui, "eof", True, create=True):
+            got, ui, u, state = self.looked(lambda q, n: True, hidden=99)
+        self.assertEqual((got, state["looks"]), ("", 1))
+
+    def test_a_tablet_back_in_android_is_sent_to_fastboot_again(self):
+        got, ui, u, state = self.looked(lambda q, n: True, android=1)
+        self.assertEqual(got, "unlocked", "\n".join(ui.lines[-12:]))
+        self.assertEqual(state["sent"], 2)
+        self.assertTrue(any("Send it to fastboot" in q for q in ui.questions))
+
+    def test_a_tablet_back_in_android_is_not_sent_again_on_a_no(self):
+        got, ui, u, state = self.looked(lambda q, n: False, android=1)
+        self.assertEqual((got, state["sent"]), ("", 1))
+        self.assertIn("started Android instead", "\n".join(ui.lines))
+        self.no_destructive_fastboot()
+        self.assertTrue(self.mark_in_backup())
 
     def test_a_lost_reboot_answer_does_not_stop_an_unlock_that_went_on(self):
         """Finding 9 (round 5), the part the wording cannot show: the command to enter the bootloader is answered with an

@@ -1,7 +1,7 @@
 wave_big=12
 ink_w=3
 ink_aa=1
-trace=1
+trace=0
 dump_mask=0
 ink_flight_ms=-1
 ink_press=1

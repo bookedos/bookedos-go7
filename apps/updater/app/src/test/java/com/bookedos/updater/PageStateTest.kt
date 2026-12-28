@@ -61,6 +61,17 @@ class PageStateTest {
         assertNull(s.action)
     }
 
+    @Test fun installingSaysHowFarItIsAndTheTimeLeft() {
+        val s = PageState.of(input(offered = "0.0.3", phase = Phase.INSTALLING, percent = 47).copy(minutesLeft = 12))
+        assertEquals("Installing 45%", s.heading)
+        assertEquals(listOf("BookedOS 0.0.3", "About 12 minutes left. Keep the device on."), s.lines)
+        assertNull(s.action)
+        // the engine has given a percent but cannot tell the time yet, or has said nothing (an older engine)
+        assertEquals("This can take up to 45 minutes. Keep the device on.", PageState.of(input(offered = "0.0.3", phase = Phase.INSTALLING, percent = 5)).lines.last())
+        assertEquals("Installing BookedOS 0.0.3", PageState.of(input(offered = "0.0.3", phase = Phase.INSTALLING)).heading)
+        assertEquals("About 1 minute left.", PageState.of(input(offered = "0.0.3", phase = Phase.DOWNLOADING, percent = 80).copy(minutesLeft = 1)).lines.last())
+    }
+
     @Test fun installingAfterTheProcessCameBackUsesTheMarkersName() {
         val s = PageState.of(input(phase = Phase.INSTALLING, workingOn = "0.0.3"))
         assertEquals("Installing BookedOS 0.0.3", s.heading)

@@ -8,8 +8,11 @@ import com.bookedos.reader.data.Typography
 object Settings {
     private fun p(ctx: Context) = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
-    /** minutes between scheduled refreshes; 0 = only by hand */
-    fun interval(ctx: Context) = p(ctx).getInt("interval", 60)
+    /**
+     * minutes between scheduled refreshes; 0 = only by hand. Six hours until the person picks another (it was one hour
+     * before 0.1.2); only a pick is ever stored, so one made before, an hour included, stays.
+     */
+    fun interval(ctx: Context) = p(ctx).getInt("interval", 360)
     fun wifiOnly(ctx: Context) = p(ctx).getBoolean("wifi_only", true)
     /** fetch webpage text and pictures ahead on an unmetered network */
     fun aheadTexts(ctx: Context) = p(ctx).getBoolean("ahead", true)

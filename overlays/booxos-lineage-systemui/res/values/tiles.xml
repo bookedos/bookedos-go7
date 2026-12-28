@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The tiles Edit offers: the base's own list without casting (off, 2026-12-27), NFC and mobile data (no such parts), work
+         profile and LineageOS's profiles (off) -->
+    <string name="quick_settings_tiles_stock" translatable="false">internet,wifi,bt,flashlight,dnd,modes_dnd,alarm,airplane,controls,wallet,rotation,battery,screenrecord,mictoggle,cameratoggle,location,hotspot,inversion,saver,dark,night,reverse,reduce_brightness,qr_code_scanner,onehanded,color_correction,font_scaling,record_issue,hearing_devices,notes,desktopeffects,ambient_display,aod,caffeine,heads_up,powershare,reading_mode,sync,usb_tether,vpn</string>
+</resources>

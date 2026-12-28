@@ -4,6 +4,7 @@ package com.bookedos.feeds.ui
 import android.content.ContentValues
 import android.view.View
 import com.bookedos.feeds.MainActivity
+import com.bookedos.feeds.sync.Background
 import com.bookedos.ui.HeaderView
 import com.bookedos.ui.Rows
 import com.bookedos.ui.Sheet
@@ -51,7 +52,7 @@ class FeedScreen(host: MainActivity, private val feedId: Long) : Screen(host) {
         if (f.siteUrl.isNotEmpty()) body.addView(Rows.row(host, "Sign in to this site", "For full text behind a subscription") { host.push(SignInScreen(host, f.siteUrl)) })
         body.addView(Rows.row(host, "Unsubscribe") {
             host.sheets.confirm("Unsubscribe", "${f.title} and its articles leave Feeds. Starred ones go too.", "Unsubscribe") {
-                host.store.unsubscribe(feedId); host.pop(); host.pop()
+                host.store.unsubscribe(feedId); Background.follow(host); host.pop(); host.pop()
             }
         })
     }

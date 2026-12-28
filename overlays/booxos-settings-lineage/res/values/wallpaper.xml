@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Settings' Wallpaper opens E-Ink Settings' Pictures page by name (2026-12-27: the Wallpaper & style app left the image) -->
+    <string name="config_wallpaper_picker_package" translatable="false">com.bookedos.epdsettings</string>
+    <string name="config_wallpaper_picker_class" translatable="false">com.bookedos.epdsettings.WallpaperActivity</string>
+</resources>

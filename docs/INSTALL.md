@@ -7,7 +7,7 @@ The installer backs up the whole device first, so you can always go back.
 
 - A Boox Go 7 (the 7-inch Go 7, second generation). The installer reads the bootloader's lock state before
   it writes anything. Go 7s have shipped both unlocked and locked; on a locked one Install stops and changes nothing.
-  Installer 3.23 has a separate, advanced menu choice that tries to unlock a locked one: see
+  The installer has a separate, advanced menu choice that tries to unlock a locked one: see
   [A locked Go 7](#a-locked-go-7).
 - A USB-C cable. An EDL cable (a USB-C cable with a small button or switch) is only needed if the device does
   not start or USB debugging cannot be turned on.
@@ -18,9 +18,8 @@ The installer backs up the whole device first, so you can always go back.
   the Go 7's Firehose loader (it belongs to the chip maker; it comes from a public loader collection on GitHub and is
   used only if its checksum matches) and Google's adb tool.
 - The BookedOS installer, from the [install page](https://bookedos.dev/install/go-7/).
-  Each installer names the Boox firmware it installs over: BookedOS 1.1.9 (installer 3.17) is for Boox firmware
-  4.3.1, BookedOS 1.0.1 (installer 3.3) for 4.2. The 1.1.9 kit is `go7-bookedos-1.1.9-installer.zip`, 1,188,713,938
-  bytes, sha256 `cdec876c2ad542452030e9488e96cd3f00ffff47d0dd34456bdecdd6ce75d355`. The firmware version is on the device information page of Boox's own
+  Each installer names the Boox firmware it installs over: BookedOS 1.1.9 and later are for Boox firmware 4.3.1,
+  BookedOS 1.0.1 for 4.2. The firmware version is on the device information page of Boox's own
   Settings. An installer that does not know the device's firmware stops before it writes anything.
 
 ## 1. Start the installer
@@ -63,7 +62,8 @@ Use the EDL cable:
 
 Choose **Install BookedOS** and type `INSTALL`. That is the last question. It then, on its own:
 
-1. backs up the whole device to the computer, byte for byte, every part read twice (about an hour; usually 5 to 10 GB);
+1. backs up the whole device to the computer, byte for byte, each part checked against the
+   device's own checksum or read twice (15 minutes to about 2 hours; usually 5 to 10 GB);
 2. checks the backup again, then checks the BookedOS image, the unlocked bootloader and the device's firmware
    version;
 3. builds the install from your own device's backup and the BookedOS system, writes it, checks every write and
@@ -80,12 +80,36 @@ bootloader (advanced, erases the tablet)** follows a method a Go 7 owner publish
 a modified bootloader over the cable, unlocks over fastboot and erases all personal data, then offers to put the
 original bootloader back.
 
-- It has **not been tested on a locked Go 7** by BookedOS, only on simulated ones. You do it at your own risk: writing
-  a bootloader can leave a device that does not start.
+**Two switches must be on before it starts.** Leave the device running, with the USB cable in. Do not put it into EDL
+mode yourself: the installer does that when both are on.
+
+1. **USB debug mode.** On the device: Apps, the menu with three lines, App Management, USB debug mode. Allow the
+   computer when the device asks.
+2. **OEM unlocking.** While it is off, the bootloader answers "Flashing Unlock is not allowed" to every unlock command.
+   Only you can turn it on, but the installer takes you there:
+   - Choose Unlock in the installer and type UNLOCK. The device opens Android's Developer options by itself. If it has
+     a screen lock and Developer options are still off, it opens the About page first: tap **Build number** 7 times and
+     enter your screen lock, and the next page opens.
+   - Scroll down a little to **OEM unlocking**, above the heading Debugging, and turn it on. If the device has a screen
+     lock, it asks for that first. Then tap Enable. Leave the switch at the top of the page on.
+   - The installer sees the switch and goes on by itself. Nothing is backed up or written before that.
+   - If the page does not open, wake and unlock the device. If the switch is gray or missing, stop with Ctrl+C and
+     send us a note from the menu.
+   - If you stop here, turn OEM unlocking off again, then turn off Developer options with the switch at the top of the
+     page. A finished unlock erases the device, Developer options included.
+
+Did an earlier try stop with "Flashing Unlock is not allowed"? Choose Restore and pick the backup that try made, let the
+device start, then choose Unlock again. The backup puts the switch back as it was, so turn it on when the installer asks.
+
+- **No locked Go 7 has been unlocked with this installer yet.** One owner's device got as far as the unlock command with
+  installer 3.23 and was refused, most likely because OEM unlocking was off. You do it at your own risk: writing a bootloader can
+  leave a device that does not start.
 - The modified bootloader was made by someone else, for another Boox model. It is not in the installer: you are asked
   before it is fetched, and it is used only if its checksum matches.
-- The computer must be able to see the device in fastboot mode, and the installer cannot test that beforehand. If it
-  cannot, the way back is a full Restore of the backup.
+- The computer must be able to see the device in fastboot mode, and the installer cannot test that beforehand. If it does
+  not, the installer waits while you plug the cable in another way, then looks again: through a USB 2 hub or a USB-A
+  port or adapter (here a hub is fine), another port, or another data cable. The device can wait with a blank screen.
+  If it is never seen, the way back is a full Restore of the backup.
 - Restoring the backup later locks the bootloader again.
 
 ## 4. First start
@@ -103,5 +127,6 @@ starts): the installer carries on where it stopped
 after checking it is the same device. Ctrl+C stops a job, and the installer says what state the device is in.
 
 To go back to the stock software at any time, choose **Restore a backup** and type `RESTORE` when asked. It replaces
-everything on the device with the backup, also when the device was updated since, and takes about two hours. If it stops
+everything on the device with the backup, also when the device was updated since, and takes 15 minutes
+for a nearly empty one, up to two hours for a full one. If it stops
 partway, the device goes back into EDL mode: run Restore again to finish. See RECOVERY.md.

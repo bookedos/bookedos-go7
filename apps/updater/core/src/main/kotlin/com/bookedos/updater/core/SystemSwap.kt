@@ -74,7 +74,7 @@ class SystemSwap(
     }
 
     /** The SHA-256 of the first [size] bytes of the spare as the device holds them. */
-    fun readBack(size: Long): String {
+    fun readBack(size: Long, done: (Long) -> Unit = {}): String {
         val p = spare()
         dropCaches()
         val md = MessageDigest.getInstance("SHA-256")
@@ -88,6 +88,7 @@ class SystemSwap(
                     val n = minOf(buf.size.toLong(), room, left).toInt()
                     d.seek(at); d.readFully(buf, 0, n); md.update(buf, 0, n)
                     at += n; room -= n; left -= n
+                    done(size - left)
                 }
                 if (left == 0L) break
             }

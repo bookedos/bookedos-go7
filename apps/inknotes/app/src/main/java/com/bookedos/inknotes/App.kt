@@ -6,6 +6,7 @@ import android.app.Application
 import android.content.res.Configuration
 import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
+import android.system.Os
 import androidx.core.view.WindowCompat
 import com.bookedos.inknotes.ui.AppLock
 import com.bookedos.inknotes.ui.Design
@@ -19,6 +20,9 @@ import com.bookedos.inknotes.ui.Design
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
+        // ONNX Runtime, which reads handwriting, reports its use to Microsoft unless this is set before its library loads
+        // (OcrEngine, long after this). The manifest leaves out the part that sends, and the app has no network permission.
+        Os.setenv("ORT_DISABLE_TELEMETRY", "1", true)
         AppLock.install(this)
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityPreCreated(activity: Activity, savedInstanceState: Bundle?) {

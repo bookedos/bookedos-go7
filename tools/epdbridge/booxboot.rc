@@ -28,3 +28,45 @@ on property:sys.user.0.ce_available=true
 # init does not bring it back). To keep it running for a Wi-Fi diagnosis, delete these two lines and restart.
 on property:init.svc.vendor.cnss_diag=running
     stop vendor.cnss_diag
+
+# Boox's vendor services this reader has no use for (2026-12-27 review): the phone network's services (there is no
+# modem), the location helpers around the GPS service, NFC (Boox marks it unavailable), the secure element's power
+# service and screen mirroring to a TV. Go 7 only: this file is shared with the Palma, whose board platform is "bengal"
+# (the Go 7's is "lito"; both give Go7 as the device name, so that is no test). Order: imsqmi's status word starts
+# imsdata, and imsdata's restarts ims_rtp, so they stop in that order.
+# Left running on purpose: the camera server, wfdhdcphalservice (video playback waits for it), vendor.ipacm (the
+# hotspot waits for it) and gnss_service.
+# To keep them all running: setprop persist.booxos.keep_vendor 1 as root, then restart.
+on property:sys.boot_completed=1
+    setprop booxos.keep_vendor ${persist.booxos.keep_vendor:-0}
+
+on property:booxos.keep_vendor=0 && property:ro.board.platform=lito
+    stop vendor.imsqmidaemon
+    stop vendor.imsdatadaemon
+    stop vendor.ims_rtp_daemon
+    stop vendor.imsrcsservice
+    stop vendor.cnd
+    stop dpmQmiMgr
+    stop vendor.port-bridge
+    stop loc_launcher
+    stop mlid
+    stop vendor.tlocd
+    stop nqnfc_2_0_hal_service
+    stop qti_esepowermanager_service_1_1
+    stop wifidisplayhalservice
+    stop wfdvndservice
+
+# USB debugging stays as the owner set it (2026-12-27). Android keeps the choice in persist.sys.usb.config ("adb", or
+# empty when it is off), but the vendor's init.qcom.usb.rc copies persist.vendor.usb.config over it at every start, and
+# that was always adb: debugging turned off came back with the next start. The vendor's value now follows the choice.
+# Each rule holds for one step only, so the two never chase each other.
+on property:persist.sys.usb.config= && property:persist.vendor.usb.config=adb
+    setprop persist.vendor.usb.config none
+
+on property:persist.sys.usb.config=adb && property:persist.vendor.usb.config=none
+    setprop persist.vendor.usb.config adb
+
+# Up to 1.1.12 a start could store "diag,adb" for good (bootdump.sh), which leaves the chip maker's diagnosis port on.
+# ro.booxos.diag=0 is on release images only; a development image keeps the port.
+on property:sys.boot_completed=1 && property:ro.booxos.diag=0 && property:persist.vendor.usb.config=diag,adb
+    setprop persist.vendor.usb.config adb

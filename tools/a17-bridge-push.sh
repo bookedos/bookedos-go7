@@ -26,4 +26,6 @@ a shell "cp /data/local/tmp/epdbridge.push /system/bin/epdbridge.staged && chmod
 a shell 'stop epdbridge; sleep 1; start epdbridge; sleep 4; echo svc=$(getprop init.svc.epdbridge) pid=$(pidof epdbridge)'
 a shell 'dmesg 2>/dev/null | grep "epdbridge:" | tail -4 | cut -c1-160'
 sleep 20
+. tools/pen-stats-key.sh; pen_stats_on a   # the counters in the next line are written only with this key
 a shell 'echo after_20s: svc=$(getprop init.svc.epdbridge) pid=$(pidof epdbridge); ls /data/tombstones 2>/dev/null | tail -2; grep -E "^(drv_busy_holds|stalls|worker)=" /data/user_de/0/com.bookedos.epdsettings/files/pen_stats'
+pen_stats_off a

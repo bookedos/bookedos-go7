@@ -9,6 +9,11 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Asked once a day: is Google Play services, and with it Google's own OS updater, on this system (CheckJob). -->
+    <queries>
+        <package android:name="com.google.android.gms" />
+    </queries>
+
     <!-- No privileged permission is asked for. Everything that needs root is done by the engine (engine/EngineMain),
          which init runs from this same APK; this process can only leave it a request file and read its status. -->
     <application

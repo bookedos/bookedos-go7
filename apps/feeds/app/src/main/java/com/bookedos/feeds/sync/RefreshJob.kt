@@ -44,7 +44,7 @@ object RefreshState {
         return try {
             val r = Refresher(store, Net, pictures = com.bookedos.feeds.data.Pictures(ctx, store, Net), progress = { mine = true; set(true, it) })
                 .run("$owner-${java.util.UUID.randomUUID()}", all, aheadTexts = Settings.aheadTexts(ctx) && unmetered(ctx), mutedWords = Settings.muted(ctx))
-            if (r != null) Accounts.syncAll(ctx, store) { p -> set(true, p) }
+            if (r != null) { Accounts.syncAll(ctx, store) { p -> set(true, p) }; Background.follow(ctx) }   // a sync can bring an account back
             r
         } catch (e: Exception) { android.util.Log.w("Feeds/refresh", "refresh failed", e); null }
         finally { if (mine) { EditionAlarm.make(ctx); set(false, null) } }
@@ -55,6 +55,12 @@ object RefreshState {
         val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
     }
+}
+
+/** Feeds' work in the background, the refresh and the Edition's alarm: there only while a feed or an account is. */
+object Background {
+    /** Called at start, after a restart, and whenever a feed or an account is added or goes. */
+    fun follow(ctx: Context) { RefreshJob.schedule(ctx); EditionAlarm.schedule(ctx) }
 }
 
 /**
@@ -77,18 +83,40 @@ class RefreshJob : JobService() {
         private const val ID = 4101
         private const val EDITION_ID = 4102
 
-        /** The Edition's time came: a one-off refresh (and the issue after it) as a job of its own, run within 10 minutes. */
+        /** The network the refresh and the Edition's own refresh may use: one setting, "Only on Wi-Fi". */
+        private fun network(ctx: Context) = if (Settings.wifiOnly(ctx)) JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY
+
+        /**
+         * The Edition's time came: a one-off refresh (and the issue after it) as a job of its own. It has no deadline: one
+         * makes Android run the job without the network it asks for. A tablet that sleeps through the time gets its issue
+         * once it is awake on that network, or from what is stored when Feeds is opened first ([EditionAlarm.makeOnOpen]). Persisted: a restart does not lose it.
+         */
         fun edition(ctx: Context) {
             ctx.getSystemService(JobScheduler::class.java)?.schedule(JobInfo.Builder(EDITION_ID, ComponentName(ctx, RefreshJob::class.java))
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setOverrideDeadline(10 * 60_000L).build())
+                .setRequiredNetworkType(network(ctx)).setPersisted(true).build())
         }
 
-        /** The periodic refresh, scheduled only when it is missing or its settings changed (scheduling again restarts its window). */
+        fun cancelEdition(ctx: Context) { ctx.getSystemService(JobScheduler::class.java)?.cancel(EDITION_ID) }
+        /** Whether the Edition's own refresh is still to run (or running). */
+        fun editionWaits(ctx: Context) = ctx.getSystemService(JobScheduler::class.java)?.getPendingJob(EDITION_ID) != null
+        /** Whether a network the refresh may use is there now. */
+        fun canFetch(ctx: Context): Boolean {
+            if (Settings.wifiOnly(ctx)) return RefreshState.unmetered(ctx)
+            val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return false
+            return cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        }
+
+        /**
+         * The periodic refresh, scheduled only when it is missing or its settings changed (scheduling again restarts its
+         * window). With no feed and no account there is nothing to fetch: both jobs go.
+         */
         fun schedule(ctx: Context) {
             val js = ctx.getSystemService(JobScheduler::class.java) ?: return
+            if (!Store(Db.get(ctx).writableDatabase).hasSources()) { js.cancel(ID); js.cancel(EDITION_ID); return }
+            val net = network(ctx)
+            js.getPendingJob(EDITION_ID)?.let { if (it.networkType != net) edition(ctx) }
             val minutes = Settings.interval(ctx)
             if (minutes <= 0) { js.cancel(ID); return }
-            val net = if (Settings.wifiOnly(ctx)) JobInfo.NETWORK_TYPE_UNMETERED else JobInfo.NETWORK_TYPE_ANY
             js.getPendingJob(ID)?.let { if (it.intervalMillis == minutes * 60_000L && it.networkType == net) return }
             js.schedule(JobInfo.Builder(ID, ComponentName(ctx, RefreshJob::class.java))
                 .setPeriodic(minutes * 60_000L, minOf(minutes * 60_000L / 3, 30 * 60_000L))

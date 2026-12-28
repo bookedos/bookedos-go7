@@ -6,7 +6,7 @@
      config_defaultNightMode instead of the saved Dark theme. LineageOS's defaults (TONAL_SPOT from its wallpaper, light)
      gave the setup screens a lavender page and a blue Start button in light. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.bookedos.overlay.lineageframework" android:versionCode="1" android:versionName="1">
+    package="com.bookedos.overlay.lineageframework" android:versionCode="2" android:versionName="2">
     <overlay android:targetPackage="android" android:isStatic="true" android:priority="3" />
     <application android:hasCode="false" />
 </manifest>

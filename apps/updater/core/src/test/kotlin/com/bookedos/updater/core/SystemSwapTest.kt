@@ -177,6 +177,7 @@ class SystemSwapTest {
         val rawSize = 3208704L
         val rawSha = "b481a9eeb95635e921b54fc938d71e40491f4337961284e5f61ebb6c75763c07"
         val k = Kit.Keys()
+        val told = ArrayList<Int>()
 
         fun attempt(name: String, release: Map<String, Any?>, payload: ByteArray = zst): Pair<Setup, Throwable?> {
             val s = Setup(name)
@@ -185,7 +186,8 @@ class SystemSwapTest {
             File(dl, "keys.json").writeBytes(k.first)
             File(dl, "feed.json").writeBytes(Kit.envelope(Kit.feed(Kit.STABLE, 2, listOf(release)), k.rel1))
             File(dl, "system.img.zst").writeBytes(payload)
-            val e = Engine(DirFsOps(root, confine = "/system"), File(work, "$name-engine"), s.guard, k.roots, Kit.CHANNEL, { "t" }, system = s.swap, nowMs = { Kit.NOW })
+            val e = Engine(DirFsOps(root, confine = "/system"), File(work, "$name-engine"), s.guard, k.roots, Kit.CHANNEL, { "t" }, system = s.swap, nowMs = { Kit.NOW },
+                progress = { told += it; throw IllegalStateException("the page could not be told") })     // never a reason to fail
             val before = s.names()
             val problem = try { e.install(File(dl, "keys.json"), File(dl, "feed.json"), File(dl, "system.img.zst")); null } catch (t: Throwable) { t }
             if (problem != null) {
@@ -197,6 +199,9 @@ class SystemSwapTest {
 
         val (ok, problem) = attempt("zst-good", Kit.system(2026120101, "1.1.0", zst, rawSize, rawSha))
         assertNull(problem)
+        assertEquals("only ever up, each number once", told.distinct().sorted(), told)
+        assertEquals(0, told.first()); assertEquals(Progress.MOST, told.last())
+        assertTrue("$told", Progress.COPIED in told && Progress.UNPACKED in told)       // this sample is read in one piece: ProgressTest has the steps
         assertEquals("system", ok.guard.pending()!!.kind)
         // the new system is system_a now, and holds exactly the raw image
         RandomAccessFile(ok.sup, "r").use { f ->

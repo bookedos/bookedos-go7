@@ -15,10 +15,10 @@ import android.util.Log
  * while it is still good; the reader renewed it only when it talked to Libby with under two days left, so a week without
  * Libby in it ran the link out and it had to be linked again.
  *
- * Once a day, when the system next has a network for it (a job of the system's scheduler: it waits for a maintenance
+ * Once a day, when the system next has Wi-Fi (an unmetered network) for it (a job of the system's scheduler: it waits for a maintenance
  * window in Doze and costs nothing while it waits), the identity is renewed if under [WITHIN_MS] is left: one request
  * every few days, nothing at all while the link is fresh or when there is no link. Persisted, so it survives a reboot
- * (RECEIVE_BOOT_COMPLETED). A link already run out is left as it is: only linking again mends that.
+ * (RECEIVE_BOOT_COMPLETED). The job is there only while Libby is linked ([follow]). A link already run out is left as it is: only linking again mends that.
  */
 class LibbyKeepLinked : JobService() {
 
@@ -45,13 +45,18 @@ class LibbyKeepLinked : JobService() {
         /** Renewed with under this left: four days, so a day or two of Doze delays never reach the end of the week. */
         const val WITHIN_MS = 4 * 24 * 3_600_000L
         private const val EVERY_MS = 24 * 3_600_000L
+        private const val NETWORK = JobInfo.NETWORK_TYPE_UNMETERED
 
-        /** The daily look scheduled, once (a job already scheduled is left alone). From the Application. */
-        fun schedule(ctx: Context) {
+        /**
+         * The daily look scheduled while Libby is linked (one already scheduled as it should be is left alone), taken away
+         * while it is not. From the Application, and from [LibbyStore] whenever the link comes or goes.
+         */
+        fun follow(ctx: Context, linked: Boolean = LibbyStore(ctx).linked) {
             val js = ctx.getSystemService(JobScheduler::class.java) ?: return
-            if (js.getPendingJob(JOB_ID) != null) return
+            if (!linked) { js.cancel(JOB_ID); return }
+            if (js.getPendingJob(JOB_ID)?.networkType == NETWORK) return
             val job = JobInfo.Builder(JOB_ID, ComponentName(ctx, LibbyKeepLinked::class.java))
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .setRequiredNetworkType(NETWORK)
                 .setPeriodic(EVERY_MS)
                 .setPersisted(true)
                 .build()

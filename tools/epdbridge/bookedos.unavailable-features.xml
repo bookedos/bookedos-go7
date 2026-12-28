@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Off in BookedOS's no-Google build (2026-12-27). The vendor partition declares both. A feature named here is taken out
+     whichever file declares it (SystemConfig keeps this list across all of them), so Android itself then hides the
+     Printing page, the Print items and the work profile setup, and Print in an app does nothing ("Save as PDF" is part of printing). See also no_printing in booxtheme.sh. -->
+<permissions>
+    <unavailable-feature name="android.software.print" />
+    <unavailable-feature name="android.software.managed_users" />
+</permissions>

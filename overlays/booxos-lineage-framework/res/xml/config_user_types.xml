@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- No new work profile and no Private Space (2026-12-27): neither can be created, and Settings then
+     hides the Private Space page. A profile that already exists is left alone. Read by UserTypeFactory.customizeBuilders,
+     which stops the start on a name or a base type it does not know: only these two AOSP names, only this attribute. -->
+<user-types>
+    <profile-type name="android.os.usertype.profile.MANAGED" enabled="0" />
+    <profile-type name="android.os.usertype.profile.PRIVATE" enabled="0" />
+</user-types>

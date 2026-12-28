@@ -59,7 +59,7 @@ if __name__ == "__main__":
     # wholedisk.py imports this module as "bookedos": one module, so its errors are this file's errors
     sys.modules.setdefault("bookedos", sys.modules[__name__])
 
-VERSION = "3.23"
+VERSION = "3.24"
 HERE = Path(__file__).resolve().parent
 # The kit a person downloads shows only the starters, README.md, backups and logs at its top; this file, the tests and
 # the payload sit in its installer-files folder. What the person keeps (backups, logs, the fetched loader, resume
@@ -126,6 +126,7 @@ UNLOCK_REASONS = {
     "flashed": "the modified bootloader was written to both slots and read back",
     "unlocked": "fastboot reported the bootloader unlocked",
     "wiped": "personal data was erased",
+    "switch_off": "OEM unlocking was off on the tablet; nothing was changed",
     "no_restart": "the tablet did not confirm a restart command",
     "restored": "the original bootloader was put back from the backup",
     "no_adb": "the tablet did not come back on adb after the bootloader was written",
@@ -209,6 +210,7 @@ HEAL_PACKAGES = [
     ("com.onyx.kime",                    "Onyx Chinese keyboard"),
     ("com.onyx.latinime",                "Onyx keyboard"),
 ]
+HEAL_KEYBOARDS = {"com.onyx.kime", "com.onyx.latinime"}
 HEAL_SETTINGS = [
     ("ntp_server",                 "pool.ntp.org"),
     ("ntp_server_2",               "time.cloudflare.com"),
@@ -758,11 +760,15 @@ LOCKED_HELP = ("BookedOS did not change anything; Install needs an unlocked boot
                "",
                "You can still Back up this tablet from the menu while it is locked; that only reads it.",
                "",
-               "Unlocking ERASES the tablet. On most Go 7s it is the ordinary 'fastboot flashing unlock' (after turning",
-               "on OEM unlocking in Boox's Developer options); it does not need the separate critical unlock. Some Go 7s",
-               "that ship locked will not take that command until their bootloader is modified first. The menu's",
-               "'Unlock the bootloader' can attempt that advanced step for you: it writes a modified bootloader over the",
-               "cable and carries a real risk of bricking the tablet, so it is done at your own risk.",
+               "Unlocking ERASES the tablet. Whichever way it is done, a switch named OEM unlocking has to be on first. It",
+               "is on Android's own Developer options page. While it is off, the bootloader answers 'Flashing Unlock is",
+               "not allowed'.",
+               "",
+               "With the switch on, most Go 7s take the ordinary 'fastboot flashing unlock'; the separate critical unlock",
+               "is not needed. Some Go 7s that ship locked refuse it until their bootloader is modified first. The menu's",
+               "'Unlock the bootloader' can attempt that advanced step for you: it opens the switch's page on the tablet",
+               "and waits for it, then writes a modified bootloader over the cable. That carries a real risk of bricking",
+               "the tablet, so it is done at your own risk.",
                "Once the tablet reports its bootloader unlocked, start Install again.")
 
 
@@ -1111,9 +1117,12 @@ def run_usb_tool(args) -> int:
                 try:
                     for cfg in d:
                         for intf in cfg:
-                            if (intf.bInterfaceClass, intf.bInterfaceSubClass, intf.bInterfaceProtocol) == (0xFF, 0x42, 0x01):
+                            kind = (intf.bInterfaceClass, intf.bInterfaceSubClass, intf.bInterfaceProtocol)
+                            if kind == (0xFF, 0x42, 0x01):
                                 found["adb"].append(f"{d.idVendor:04x}:{d.idProduct:04x}")
                                 found["adb_usb"] = diag.usb(d)
+                            elif kind == (0xFF, 0x42, 0x03):     # fastboot mode, whether or not the fastboot tool sees it
+                                found["fastboot_usb"] = diag.usb(d)
                 except Exception:
                     pass
         print(json.dumps(found))
@@ -1420,6 +1429,8 @@ class Edl:
         self.workdir = LOGS / "edl-work"
         self.unit = None               # the storage maker:serial this operation confirmed (rule A); every command checks it
         self.entries = 0               # EDL connections made (a resumed backup is re-checked against the live device)
+        self.android_gone = False      # a look found no Android device since before_switch last asked (the cable was out)
+        self.before_switch = None      # Unlock's look at a tablet before it is sent to EDL mode: False keeps it in Android
         self.left_edl = False          # after an unconfirmed reset: the device is no longer in flashing mode
 
     # -- running the tool
@@ -1581,8 +1592,8 @@ class Edl:
             self.adb_started = False
 
     def adb_to_edl(self) -> str:
-        """'sent' when the device was told to restart into EDL mode; else 'unauthorized', 'many', 'other', 'refused'
-        or 'none'."""
+        """'sent' when the device was told to restart into EDL mode; else 'unauthorized', 'many', 'other', 'refused',
+        'held' (before_switch keeps it in Android for now) or 'none'."""
         out = self._adb("devices")
         lines = [l for l in out.splitlines()[1:] if l.strip() and not l.startswith("*")]
         ready = [l.split("\t")[0] for l in lines if l.endswith("\tdevice")]
@@ -1600,6 +1611,8 @@ class Edl:
         booked = self._adb("-s", serial, "shell", "getprop", "ro.booxos.build").strip()
         if brand != "onyx" and not booked:
             return "other"
+        if self.before_switch is not None and not self.before_switch(serial):
+            return "held"           # the owner has something to do on the tablet first; the next look asks again
         for line in diag.device(lambda text: self._adb("-s", serial, "shell", text)):
             self.ui.log(line)
         self.ui.ok("device connected with USB debugging: switching it to EDL mode")
@@ -1630,14 +1643,19 @@ class Edl:
             ui.say(ADB_STEPS)
         t0, last = time.time(), None
         adb_state, cable_shown, sent_at = None, False, None
+        held_at = 0        # when the tablet was last kept in Android for its owner: no cable steps while that lasts
         mixed = False      # more than one Android device was listed: this wait switches no device by itself any more
         pnp_at, helped = t0, False   # helped: the driver steps were shown in this wait (once, review item 8)
         while time.time() - t0 < timeout:
             seen = self.present()
+            if not seen.get("adb") and not seen.get("error"):
+                self.android_gone = True
             if not seen.get("edl") and not seen.get("dump") and seen.get("adb") and adb_state != "sent" and not mixed and switch:
                 state = self.adb_to_edl()
                 if state == "sent":
                     sent_at = time.time()
+                elif state == "held":
+                    held_at = time.time()
                 elif state != adb_state:
                     if state == "unauthorized":
                         ui.info("allow USB debugging on the device's screen ...")
@@ -1650,7 +1668,7 @@ class Edl:
                         ui.bad("the device on USB is not a Boox: leave only the Go 7 plugged in")
                 adb_state = state
             # the cable is the way in when Android does not start or USB debugging is off
-            quiet_since = sent_at or t0
+            quiet_since = max(sent_at or t0, held_at)
             if not cable_shown and not seen.get("edl") and time.time() - quiet_since > cable_after:
                 ui.say(CABLE_STEPS)
                 cable_shown = True
@@ -1710,7 +1728,8 @@ class Edl:
                         cable_shown = True
                     last = "dump"
             elif last != "none":
-                ui.info("waiting for the device ...  (Ctrl+C to go back)")
+                ui.info(("waiting for the switch on the device ..." if adb_state == "held" else "waiting for the device ...")
+                        + "  (Ctrl+C to go back)")
                 last = "none"
             time.sleep(1)
         ui.bad("no EDL connection after 30 minutes")
@@ -2997,14 +3016,18 @@ class Heal:
 
     def heal(self) -> bool:
         ui = self.ui
-        ime = self.adb("shell", "settings", "get", "secure", "default_input_method").strip()
-        if ime.startswith("com.onyx.latinime") or ime.startswith("com.onyx.kime"):
-            ui.bad(f"the keyboard in use is the Onyx one ({ime.split('/')[0]}), which Heal removes.")
-            ui.info("Settings > System > Languages & input > On-screen keyboard: pick another keyboard, then choose Heal again")
-            return False
+        ime = self.adb("shell", "settings", "get", "secure", "default_input_method").strip().split("/")[0]
         before = self.installed()
+        # The keyboard in use is never removed. Stock 4.3.1 has two keyboards, both Onyx's, and until 3.24 Heal refused
+        # while either was in use: nobody could get past that without another keyboard (a user's Go 7, 2026-12-27).
+        # A keyboard in use that is not known to be there counts as no other: then both Onyx ones stay.
+        keep = {ime} if ime in HEAL_KEYBOARDS else set() if ime in before else HEAL_KEYBOARDS
         removed, failed = [], []
         for pkg, what in HEAL_PACKAGES:
+            if pkg in keep and pkg in before:
+                ui.info(f"{what}: kept, so the device still has a keyboard. To have it removed too, install another keyboard, "
+                        "choose it on the device, then run Heal again")
+                continue
             if pkg not in before:
                 ui.info(f"{what}: not present")
                 continue
@@ -3647,7 +3670,7 @@ def stage_fake_image(image: Path, device: FakeDevice):
 
 def fake_adb():
     """A pretend stock Onyx device over adb for --dry-run."""
-    installed = {p for p, _ in HEAL_PACKAGES} | {"com.android.settings"}
+    installed = {p for p, _ in HEAL_PACKAGES} | {"com.android.settings", "com.google.android.inputmethod.latin"}
     settings = {}
 
     def run(args):

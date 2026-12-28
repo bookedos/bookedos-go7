@@ -63,6 +63,13 @@ class Updates(context: Context) {
     /** pending.json: the install or restart in flight (Pending). */
     val pendingFile: File get() = File(files, "pending.json")
 
+    /** What the engine says of the install asked for as [id]: the percent, and the minutes left when it can tell. */
+    @Suppress("UNCHECKED_CAST")
+    fun progress(id: String): Pair<Int, Int?>? = try {
+        val m = Json.parse(File(files, "progress.json").readText()) as Map<String, Any?>
+        if (m["id"] != id) null else (m["percent"] as Long).toInt().coerceIn(0, 99) to (m["minutes_left"] as? Long)?.toInt()
+    } catch (_: Exception) { null }
+
     @Suppress("UNCHECKED_CAST")
     private fun map(status: Map<String, Any?>?, key: String): Map<String, Any?>? = status?.get(key) as? Map<String, Any?>
 

@@ -33,7 +33,7 @@ class MainPage(ctx: Context, private val onAction: (MainAction) -> Unit, private
     private val installed = Ui.text(ctx, "", 18f, 700)
     private val build = Ui.digits(ctx, "", 16f)
     val heading: TextView = Ui.text(ctx, "", 28f, 700).apply { isAccessibilityHeading = true; maxLines = 3 }
-    private val lines = Ui.text(ctx, "", Ui.BODY_SP).apply { setLineSpacing(0f, 1.25f) }
+    val lines: TextView = Ui.text(ctx, "", Ui.BODY_SP).apply { setLineSpacing(0f, 1.25f) }
     private val error = Ui.text(ctx, "", Ui.BODY_SP, 500).apply {
         setPadding(Ui.dp(ctx, 14f), Ui.dp(ctx, 12f), Ui.dp(ctx, 14f), Ui.dp(ctx, 12f))
         background = Ui.rounded(ctx, Palette.PAPER, Palette.INK, 10f, 2f)

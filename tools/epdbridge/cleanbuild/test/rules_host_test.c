@@ -106,13 +106,13 @@ int main(void) {
     CHECK("probe_slow=0: four a second whatever", probe_interval(0, 0, 0, 7, 7, 7, 7, 7) == 0.25);
 
     /* the sleep timers (2026-10-04): off at t = 1000 s on the sleep clock */
-    CHECK("deep sleep 30 min, no turn-off: due 30 min after the display went off", sleep_deadline(1000, 30, 0, 1000, 0) == 1000 + 1800);
-    CHECK("deep sleep 30 min and turn-off 4 h: the deep sleep first", sleep_deadline(1000, 30, 0, 1000, 240) == 1000 + 1800);
-    CHECK("deep sleep begun: the turn-off is next", sleep_deadline(1000, 30, 1, 1000, 240) == 1000 + 14400);
-    CHECK("turn-off before deep sleep: the turn-off first", sleep_deadline(1000, 480, 0, 1000, 60) == 1000 + 3600);
+    CHECK("deep sleep 30 min, no turn-off: due 30 min after the display went off", sleep_deadline(1000, 1800, 0, 1000, 0) == 1000 + 1800);
+    CHECK("deep sleep 30 min and turn-off 4 h: the deep sleep first", sleep_deadline(1000, 1800, 0, 1000, 240) == 1000 + 1800);
+    CHECK("deep sleep begun: the turn-off is next", sleep_deadline(1000, 1800, 1, 1000, 240) == 1000 + 14400);
+    CHECK("turn-off before deep sleep: the turn-off first", sleep_deadline(1000, 28800, 0, 1000, 60) == 1000 + 3600);
     CHECK("both off: nothing to wake for", sleep_deadline(1000, 0, 0, 1000, 0) == 0);
-    CHECK("display on (both 0): nothing to wake for", sleep_deadline(0, 30, 0, 0, 240) == 0);
-    CHECK("turn-off started (off_since 0): only deep sleep is left", sleep_deadline(1000, 30, 0, 0, 240) == 1000 + 1800);
+    CHECK("display on (both 0): nothing to wake for", sleep_deadline(0, 1800, 0, 0, 240) == 0);
+    CHECK("turn-off started (off_since 0): only deep sleep is left", sleep_deadline(1000, 1800, 0, 0, 240) == 1000 + 1800);
     CHECK("turn-off due exactly at its time", off_due(1000 + 14400, 1000, 240, 0));
     CHECK("not a second before", !off_due(1000 + 14399, 1000, 240, 0));
     CHECK("not when it is off (0 min)", !off_due(1e9, 1000, 0, 0));
@@ -126,6 +126,20 @@ int main(void) {
     CHECK("the display came on (or the turn-off gave up): let go", sleep_hold_after(0, 0, 1) == 0);
     CHECK("no ring, nothing held: nothing to do, as before", sleep_hold_after(0, 0, 0) == -1);
     CHECK("no ring and nothing held, even mid-bounce: nothing to let go", sleep_hold_after(0, 1, 0) == -1);
+    /* 2026-12-27: the system's own answers (DeviceIdleController), and the waits after an ask that could not go in */
+    CHECK("deep idle: forced", doze_answer("Now forced in to deep idle mode") == 1);
+    CHECK("deep idle: Doze off in this system", doze_answer("Unable to go deep idle; not enabled") == 0);
+    CHECK("deep idle: stopped on the way", doze_answer("Unable to go deep idle; stopped at ACTIVE") == -1);
+    CHECK("deep idle: light idle is not deep idle", doze_answer("Now forced in to light idle mode") == -1);
+    CHECK("deep idle: no answer", doze_answer("") == -1);
+    CHECK("on a charger: asked every 5 min, not every 10 s", deep_retry_wait(0, 0, 10) == 300);
+    CHECK("on a charger with the 15 min wait: that wait", deep_retry_wait(0, 0, 900) == 900);
+    CHECK("not asleep yet: the plain wait for five tries", deep_retry_wait(1, 1, 10) == 10 && deep_retry_wait(1, 5, 10) == 10);
+    CHECK("not asleep yet: 15 min from the sixth try on", deep_retry_wait(1, 6, 10) == 900 && deep_retry_wait(1, 60, 10) == 900);
+    CHECK("audio still plays: another wait as long, never under 5 min", deep_retry_wait(2, 0, 900) == 900 && deep_retry_wait(2, 0, 60) == 300);
+    CHECK("the wake alarm stands at the next ask on a charger", sleep_deadline(1000, deep_retry_wait(0, 0, 10), 0, 0, 0) == 1300);
+    CHECK("pen counters: only for E-Ink Settings", pen_stats_wanted(0, "com.bookedos.epdsettings") && !pen_stats_wanted(0, "com.bookedos.inknotes") && !pen_stats_wanted(0, ""));
+    CHECK("pen counters: with the key, whatever is in front", pen_stats_wanted(1, "com.bookedos.inknotes") && pen_stats_wanted(1, ""));
 
     /* the events file read 255 bytes at a time (audit 2026-10-09): whole, still being written, too long */
     {
@@ -388,6 +402,20 @@ int main(void) {
         CHECK("picked for now: waits under our panel, the shade or the lock screen", stock_temp_holds(0, 1, REGAL, HD));
         CHECK("picked for now: another app in front ends it", !stock_temp_holds(0, 0, REGAL, REGAL)); }
     }
+    /* sound playing or not, from two real reports of a Go 7 (2026-12-27): nothing playing, and a video with sound */
+    { static const char *const rep[2] = { "audio-idle.txt", "audio-play.txt" }; int busy[2] = { -1, -1 };
+      for (int k = 0; k < 2; k++) {
+          char path[512], l[256]; snprintf(path, sizeof path, "%s/%s", HERE, rep[k]); FILE *f = fopen(path, "r"); int out = 0;
+          if (!f) continue;
+          for (busy[k] = 0; fgets(l, sizeof l, f);) busy[k] += audio_out_busy(l, &out);
+          fclose(f);
+      }
+      CHECK("nothing plays: closed threads logged as out of standby are not sound", busy[0] == 0);
+      { int out = 0, n = 0; static const char *const cut[] = { "Output thread 0xb4000077e829c790, name AudioOut_D, tid 2418, type 0 (MIXER):\n", "  Standby: yes\n",
+            "Historical Thread Log 12-27 21:04:47.288 - \n", "- Output thread 0xb4000075f24cf820, name AudioOut_25, tid 2428, type 4 (OFFLOAD):\n", "-   Standby: no\n" };
+        for (unsigned i = 0; i < sizeof cut / sizeof *cut; i++) n += audio_out_busy(cut[i], &out);
+        CHECK("headphones that dropped mid-song: the closed output is not sound", n == 0); }
+      CHECK("a video with sound plays: an output is out of standby", busy[1] > 0); }
     printf("%d cases, %d failed\n", cases, fails);
     return fails ? 1 : 0;
 }

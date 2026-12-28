@@ -123,6 +123,7 @@ class ScreensTest {
         notes.turn(1); shoot(c.get(), "$prefix-07-available-notes-page-2")
         Work.setForTest(Phase.DOWNLOADING, percent = 40, offered = release); shoot(c.get(), "$prefix-08-downloading")
         Work.setForTest(Phase.INSTALLING, offered = release); shoot(c.get(), "$prefix-09-installing")
+        Work.setForTest(Phase.INSTALLING, percent = 45, minutesLeft = 12, offered = release); shoot(c.get(), "$prefix-09b-installing-45")
         Work.setForTest(Phase.IDLE, offered = shortNotes, message = "Charge to 30% or plug in, then install."); shoot(c.get(), "$prefix-10-error")
         c.pause().stop().destroy()
         status("state" to "restart", "pending" to mapOf("name" to "0.0.3", "build" to 2026111601L, "notes" to shortNotes.notes)); c = start()
@@ -185,6 +186,15 @@ class ScreensTest {
         assertEquals("Installing BookedOS 0.0.3", a.state().heading)
         assertEquals(null, a.state().action)
         shoot(a, "dark-20-installing-after-restart-of-app")
+        // the engine says how far it is; another request's numbers are not this install's
+        File(files, "progress.json").writeText("""{"id":"other","percent":80,"minutes_left":1}""")
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+        assertEquals("Installing BookedOS 0.0.3", a.state().heading)
+        File(files, "progress.json").writeText("""{"id":"x1","percent":32,"minutes_left":17}""")
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+        assertEquals("Installing 30%", a.state().heading)
+        assertEquals("About 17 minutes left. Keep the device on.", a.state().lines.last())
+        File(files, "progress.json").delete()
         // the engine finishes: state restart, and the daily job's answer named in handled
         status("state" to "restart", "pending" to mapOf("name" to "0.0.3", "notes" to "- New"), "handled" to "daily")
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))

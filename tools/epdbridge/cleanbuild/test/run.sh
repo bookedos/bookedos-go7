@@ -16,5 +16,5 @@ for b in $BLOCKS; do
   if [ "$n" -lt 3 ]; then echo "run.sh: HOSTTEST block $b not found in $src" >&2; exit 2; fi
   sed -n "/HOSTTEST BEGIN $b \*\//,/HOSTTEST END $b \*\//p" "$src" >> "$work/extracted.h"
 done
-cc -std=c11 -O2 -Wall -Wextra -I"$work" -I"$here/.." -o "$work/rules_host_test" "$here/rules_host_test.c"
+cc -std=c11 -O2 -Wall -Wextra -I"$work" -I"$here/.." -DHERE="\"$here\"" -o "$work/rules_host_test" "$here/rules_host_test.c"
 "$work/rules_host_test"

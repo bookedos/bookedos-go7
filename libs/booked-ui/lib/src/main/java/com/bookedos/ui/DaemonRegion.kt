@@ -92,10 +92,10 @@ class DaemonRegion(private val activity: Activity, private val inFront: () -> Bo
      * fast waveform and everything else in greys. Exact bounds, no padding. Sent again on resume and every few seconds by
      * the caller, since the daemon forgets it when the screen leaves the front or the daemon restarts.
      */
-    fun liveBox(v: View) {
+    fun liveBox(v: View, say: Int = 0) {
         if (!active || !onGlass(v) || v.width == 0) return
         val xy = IntArray(2); v.getLocationOnScreen(xy)
-        request(Rect(xy[0], xy[1], xy[0] + v.width, xy[1] + v.height), FLAG_LIVE_BOX)
+        request(Rect(xy[0], xy[1], xy[0] + v.width, xy[1] + v.height), FLAG_LIVE_BOX or say)
     }
 
     /**
@@ -106,6 +106,16 @@ class DaemonRegion(private val activity: Activity, private val inFront: () -> Bo
         if (!active || !onGlass(v) || v.width == 0) return
         val xy = IntArray(2); v.getLocationOnScreen(xy)
         request(Rect(xy[0], xy[1], xy[0] + v.width, xy[1] + v.height), 0, wave)
+    }
+
+    /**
+     * [v] painted with a flash-clean, taking away what fast frames left behind (the camera's finder held still, 2026-12-26).
+     * Exact bounds. Asked just before the picture is drawn: the daemon then paints nothing else there until it has landed.
+     */
+    fun clean(v: View) {
+        if (!active || !onGlass(v) || v.width == 0) return
+        val xy = IntArray(2); v.getLocationOnScreen(xy)
+        request(Rect(xy[0], xy[1], xy[0] + v.width, xy[1] + v.height), FLAG_CLEAN, WAVE_GC16)
     }
 
     private fun textBox(v: TextView, a: String, b: String): Rect {
@@ -142,6 +152,10 @@ class DaemonRegion(private val activity: Activity, private val inFront: () -> Bo
         const val WAVE_GC16 = 2
         const val PAD = 12
         const val FLAG_LIVE_BOX = 128
+        /** With the live box: it is about to move; it holds a still picture, not to be painted as a live frame. */
+        const val LIVE_MOVES = 1
+        const val LIVE_STILL = 2
+        const val FLAG_CLEAN = 1
 
         // struct ering { u32 magic, version; volatile u32 head; u32 tail_seen;
         //                struct { u16 x,y,w,h; u8 wave,flags; u16 seq; } slot[256]; }   (epdbridge.c)

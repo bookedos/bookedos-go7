@@ -3,7 +3,7 @@
      Static, named in overlays/config/config.lineage.xml. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.bookedos.overlay.lineagelauncher"
-    android:versionCode="1" android:versionName="1">
+    android:versionCode="2" android:versionName="2">
     <overlay android:targetPackage="com.android.launcher3" android:isStatic="true" android:priority="2" />
     <application android:hasCode="false" />
 </manifest>

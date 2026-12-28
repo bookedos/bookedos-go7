@@ -10,8 +10,8 @@ import android.window.OnBackInvokedDispatcher
 import com.bookedos.feeds.data.Db
 import com.bookedos.feeds.data.Pictures
 import com.bookedos.feeds.data.Store
+import com.bookedos.feeds.sync.Background
 import com.bookedos.feeds.sync.Net
-import com.bookedos.feeds.sync.RefreshJob
 import com.bookedos.feeds.ui.HomeScreen
 import com.bookedos.feeds.ui.Screen
 import com.bookedos.ui.Palette
@@ -54,9 +54,7 @@ class MainActivity : Activity() {
         setContentView(sheets)
         Ui.insetForSystemBars(sheets)
         onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { back() }
-        RefreshJob.schedule(this)
-        com.bookedos.feeds.sync.EditionAlarm.schedule(this)
-        if (backgroundAtStart) Thread { com.bookedos.feeds.sync.EditionAlarm.make(this) }.start()
+        Background.follow(this)
         push(HomeScreen(this))
         handle(intent)
     }
@@ -90,7 +88,13 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    override fun onResume() { super.onResume(); top?.onShow() }
+    override fun onResume() {
+        super.onResume(); top?.onShow()
+        if (!backgroundAtStart) return
+        // the day's Edition, if it is due and its own fetch cannot run (no Wi-Fi): made from what is stored, then shown
+        val app = applicationContext
+        Thread { if (com.bookedos.feeds.sync.EditionAlarm.makeOnOpen(app)) runOnUiThread { if (!isDestroyed && !sheets.isOpen) top?.onShow() } }.start()
+    }
     /** leaving Feeds: the widgets show the counts the reading left (not only after the next refresh) */
     override fun onPause() { super.onPause(); Thread { try { Widgets.updateAll(this) } catch (_: Exception) {} }.start() }
 
@@ -163,6 +167,7 @@ class MainActivity : Activity() {
                         for (f in feeds) store.addFeed(f.xmlUrl, f.title, f.htmlUrl, f.folders.lastOrNull()?.let { store.folderId(it) }, now)
                         store.db.setTransactionSuccessful()
                     } finally { store.db.endTransaction() }
+                    Background.follow(this)
                     toast("${feeds.size} feeds imported. Updating them now.")
                     com.bookedos.feeds.sync.RefreshState.now(this)
                 }

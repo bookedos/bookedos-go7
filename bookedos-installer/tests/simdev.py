@@ -184,9 +184,9 @@ def super_image(disk, base, fw, suffix):
             pos += ln
 
 
-def stock(suffix="_a", fw=None, factory=7, tails=0, userdata=USERDATA, unlocked=1, other_fw=None):
+def stock(suffix="_a", fw=None, factory=7, tails=0, userdata=USERDATA, unlocked=1, other_fw=None, oem=1):
     """A Go 7 as it leaves Boox and its updates. factory: the seed of everything no update writes (other firmware
-    parts, per-unit data); tails: non-zero leaves old bytes after the end of the images that are shorter than their
+    parts, per-unit data); oem: Android's OEM unlocking switch, the last byte of frp; tails: non-zero leaves old bytes after the end of the images that are shorter than their
     partitions (an earlier, larger image). Returns (disk, {name: (offset, size)})."""
     fw = fw or firmware()
     other = "_b" if suffix == "_a" else "_a"
@@ -209,6 +209,7 @@ def stock(suffix="_a", fw=None, factory=7, tails=0, userdata=USERDATA, unlocked=
         off, z = where[n]
         disk.write(off, sample(z, factory * 5000 + i))
     disk.write(where["devinfo"][0], (b"ANDROID-BOOT!" + bytes([unlocked])).ljust(SMALL, b"\0"))
+    disk.write(where["frp"][0] + where["frp"][1] - 1, bytes([oem]))
     disk.write(where["misc"][0], make_misc(vab=VAB_IDLE_431))
     disk.write(where["metadata"][0], gzip.open(HERE / "fixtures" / "modern.img.gz").read())
     super_image(disk, where["super"][0], fw, suffix)

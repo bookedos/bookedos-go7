@@ -202,11 +202,16 @@ class Prefs(context: Context) {
     /**
      * Theme (Settings, 2026-10-20: "Light, Dark, and System Default"): [THEME_LIGHT], [THEME_DARK], or
      * [THEME_SYSTEM], the system's own Dark theme as it stands (Battery Saver's included), followed as it changes. Choosing
-     * Light or Dark on the Text sheet ([darkMode]) names a palette and leaves System default. Before this setting the
-     * app had Dark App on or off: that value is the theme when none is saved.
+     * Light or Dark on the Text sheet ([darkMode]) names a palette and leaves System default. With no choice saved it is
+     * System default (0.1.5, 2026-12-28; it was Light). Before this setting the app had Dark App on or off: a value saved
+     * then is a choice, and stays the theme.
      */
     var theme: String
-        get() = p.getString("theme", null) ?: if (p.getBoolean("darkMode", false)) THEME_DARK else THEME_LIGHT
+        get() = p.getString("theme", null) ?: when {
+            !p.contains("darkMode") -> THEME_SYSTEM
+            p.getBoolean("darkMode", false) -> THEME_DARK
+            else -> THEME_LIGHT
+        }
         set(v) = p.edit().putString("theme", v).putBoolean("darkMode", v == THEME_DARK).apply()
     private fun systemNight(): Boolean =
         (app.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES

@@ -41,7 +41,7 @@ internal interface LineReader : AutoCloseable {
  * Runs entirely on this device with open-source parts only (2026-11-14: "replace ML Kit
  * with open source"): [OcrEngine], PaddlePaddle's PP-OCRv6 recogniser (Apache-2.0) run by ONNX
  * Runtime (MIT). The model is inside this APK, so there is nothing to download, no network, no
- * usage metrics, and every Latin-script language (English, French, German, Spanish, ...) is read
+ * usage metrics (ONNX Runtime's own are taken out in the manifest and switched off in App), and every Latin-script language (English, French, German, Spanish, ...) is read
  * by the same model. Notes are never uploaded.
  *
  * Recognition is per LINE, not per page: the model reads a picture of one line. [LineSegmenter]

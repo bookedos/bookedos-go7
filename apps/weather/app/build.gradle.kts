@@ -15,8 +15,8 @@ android {
         // Built for BookedOS on the Go 7 and baked into its system image. Nothing older ever runs it.
         minSdk = 34
         targetSdk = 36
-        versionCode = 12
-        versionName = "1.1.7"
+        versionCode = 13
+        versionName = "1.1.8"
     }
 
     buildTypes {

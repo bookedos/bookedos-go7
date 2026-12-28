@@ -1,0 +1,32 @@
+# What stays off on the LineageOS base (no Google), one per line: "package NAME" or "component PACKAGE/CLASS".
+# Shipped as /system/etc/booxos/disabled.txt; booxtheme.sh turns these off at every boot if they are on. The list for
+# the Google base is disabled-2026-11-13.txt. To keep something on, take its line out and rebuild the image.
+# Never here: the phone, telecom and telephony packages, cellbroadcastservice and devicelockcontroller, and
+# com.android.printspooler (the print service waits 10 s for it at every unlock).
+# NFC, the tag viewer and the secure element
+package com.android.nfc
+package com.android.apps.tag
+package com.android.se
+# emergency broadcasts over the phone network: no modem
+package com.android.cellbroadcastreceiver
+package com.android.cellbroadcastreceiver.module
+# ads and on-device personalisation
+package com.android.adservices.api
+package com.android.ondevicepersonalization.services
+package com.android.federatedcompute.services
+component android.ext.services/com.android.adservices.service.common.AdExtBootCompletedReceiver
+# Health Connect
+package com.android.healthconnect.controller
+package com.android.health.connect.backuprestore
+# printing: the built-in print service and the printer app suggestions
+package com.android.bips
+package com.android.printservice.recommendation
+# company-managed set-up, remote settings, system profiles, test and diagnosis tools, moving wallpapers
+package com.android.managedprovisioning
+package org.lineageos.settingsconfig
+package org.protonaosp.deviceconfig
+package org.lineageos.profiles
+component org.lineageos.lineageparts/org.lineageos.lineageparts.profiles.ProfilesSettings
+package com.android.dynsystem
+package com.android.devicediagnostics
+package com.android.wallpaper.livepicker

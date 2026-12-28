@@ -1,6 +1,6 @@
 # How BookedOS makes the Go 7's battery last
 
-A plain-language summary of what BookedOS does to save battery, checked against the code on 2026-12-01.
+A plain-language summary of what BookedOS does to save battery, checked against the code on 2026-12-27.
 The numbers come from measurements on a Go 7 running BookedOS.
 
 ## The short version
@@ -23,7 +23,7 @@ When the tablet goes to sleep (closing the cover, the power button or the Sleep 
 - **Waking up puts back only what was on before.** If Wi-Fi was on, it comes back on. If Bluetooth was off, it
   stays off.
 - **It steps aside when it should:** on a charger there is nothing to save, so it skips this. If music or an
-  audiobook is playing, it waits the full 15 minutes instead of cutting the sound.
+  audiobook is playing, Wi-Fi and Bluetooth stay on until it stops, then go off within about 15 minutes.
 - **Sleep timers keep counting while the tablet is asleep,** so a timer set for 15 minutes really fires after 15
   minutes, not 15 minutes of awake time.
 
@@ -50,7 +50,8 @@ These were found by measuring what woke the tablet overnight, then fixed one by 
 **Switched off on every start:**
 
 - NFC (the Go 7 has no NFC chip; the Android part can't be removed from the system, so it's disabled)
-- Live wallpapers
+- Android's live wallpaper picker, so moving wallpapers can't be chosen. BookedOS's own home screen picture is drawn
+  only while you can see it, plus once just after the tablet wakes.
 - Wi-Fi scanning and Bluetooth scanning (Android normally keeps hunting for networks and devices even with Wi-Fi
   and Bluetooth off; BookedOS stops that from the first start)
 
@@ -62,21 +63,33 @@ These were found by measuring what woke the tablet overnight, then fixed one by 
 
 ## 4. Background internet kept on a short leash
 
-Everything that goes online does so rarely, and only on Wi-Fi:
+What BookedOS's own apps fetch by themselves in the background is rare, and it waits for Wi-Fi. (To Android, "Wi-Fi"
+here means a network without a data limit, so a phone's hotspot usually doesn't count.) What isn't set up doesn't run at all:
 
-- **System updates:** checked once a day, only on Wi-Fi.
+- **System updates:** checked once a day, only on Wi-Fi and only when the battery isn't low.
 - **Ad and tracker blocker lists:** refreshed once a day, only on Wi-Fi, and only when the battery isn't low. The
   blocker is off until you turn it on.
-- **Weather:** fetches only when you open it and the forecast is over 30 minutes old. The widget refresh only runs
-  while a weather widget is on the home screen.
+- **Feeds:** does nothing in the background until you add a feed or an account, and stops when you remove the last one.
+  After that it looks for new articles every 6 hours, only on Wi-Fi and only when the battery isn't low. You can choose
+  anything from every 30 minutes to only by hand, or turn off "Only on Wi-Fi". The daily Edition is one short wake-up
+  a day at the time you set (6:30 AM to start with), and it follows the same Wi-Fi setting. If the tablet is asleep
+  with Wi-Fi off, the fetching waits until you use it.
+- **Library books from Libby:** only while a Libby account is linked, the reader looks once a day, on Wi-Fi, whether the
+  link needs renewing. Most days it doesn't, and nothing is sent.
+- **Weather:** the background update only runs while a weather widget is on the home screen, every hour or every 3 hours
+  as you choose (or never), and only on Wi-Fi. When you open the app, it fetches if the forecast is over 30 minutes
+  old, on whatever network you're on.
 - **Currency rates:** at most once a day, only on Wi-Fi, only when you open the converter.
+- **Notes:** never goes online. Handwriting is read on the tablet, and the app has no permission to use the internet.
 
 ## 5. A screen that doesn't work harder than it needs to
 
 - **No blinking cursor.** A blinking cursor made the screen redraw about 31 times a second while a text box was
   open. The cursor now stays still.
 - **No automatic full-screen flashes.** The screen is only fully refreshed when it needs to be.
-- **Nothing is redrawn while the screen is off.** The display service idles and refuses drawing until you wake it.
+- **Nothing is redrawn while the screen is off.** The display service refuses drawing until you wake the tablet. It
+  still looks around a few times a second whenever the tablet is awake with the screen off, but it never wakes the
+  tablet to do it.
 - **Animations and window blur effects are off.** This was done to suit e-ink, and it also means less work.
 
 ## 6. Quiet while reading (optional, a trial)
@@ -109,7 +122,8 @@ Read from Boox's own 4.3.1 code and the stock tablet's app list on 2026-12-01. N
   mail and the send-to-device transfer. Each of these can wake the tablet to sync or check in. BookedOS has none of
   them.
 - **Specific wake-ups fixed by measuring:** the touch chip and the volume buttons, which stock does not handle.
-- **Background internet limited to once a day on Wi-Fi** for BookedOS's own apps.
+- **Background internet that is rare and waits for Wi-Fi** in BookedOS's own apps: once a day for updates and blocker
+  lists, every 6 hours for Feeds if you use it, and every hour or every 3 hours for a weather widget if you place one.
 
 **Play services in particular:** Play services is the biggest background service on most Android devices. It
 syncs accounts, checks location, scans for nearby devices and runs Google's update checks. On stock Boox OS it's

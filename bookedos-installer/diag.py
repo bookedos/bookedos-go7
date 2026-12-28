@@ -15,7 +15,7 @@ SPEEDS = {1: "low speed (1.5 Mbit/s)", 2: "full speed (12 Mbit/s)", 3: "USB 2 (4
 # asked of the running device before it restarts into EDL mode; never a serial number, an account or a network
 PROPS = ("ro.product.brand", "ro.product.model", "ro.product.device", "ro.build.display.id", "ro.build.version.release",
          "ro.build.version.incremental", "ro.booxos.build", "ro.boot.slot_suffix", "ro.boot.flash.locked",
-         "ro.boot.vbmeta.device_state", "ro.boot.verifiedbootstate", "ro.boot.veritymode", "ro.crypto.state",
+         "sys.oem_unlock_allowed", "ro.boot.vbmeta.device_state", "ro.boot.verifiedbootstate", "ro.boot.veritymode", "ro.crypto.state",
          "sys.usb.state", "sys.boot_completed")
 
 

@@ -11,4 +11,15 @@
          ... work"). That switch writes Android's setting; LineageOS's status bar reads its own (Settings > System >
          Advanced > Status bar > Battery indicator), so the switch did nothing. -->
     <bool name="config_battery_percentage_setting_available">false</bool>
+    <!-- Doze and App Standby on (2026-12-27). LineageOS's generic default is off, and it was: the display service's deep
+         idle at sleep did nothing, and no app was ever held back while the screen was off. Location is never looked up
+         just to enter deep idle (the prefetch), as this device has no positioning. -->
+    <bool name="config_enableAutoPowerModes">true</bool>
+    <bool name="config_autoPowerModePrefetchLocation">false</bool>
+    <!-- One person's device (the owner, 2026-12-27): no user switcher, no second users. The base's LargeScreenConfigOverlay asks
+         for four and the switcher; fw.max_users and fw.show_multiuserui (the recipe's SYSTEM_PROPS) say the same and win over
+         any overlay. Work profiles and Private Space: res/xml/config_user_types.xml. -->
+    <bool name="config_enableMultiUserUI">false</bool>
+    <bool name="config_showUserSwitcherByDefault">false</bool>
+    <integer name="config_multiuserMaximumUsers">1</integer>
 </resources>

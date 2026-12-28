@@ -93,9 +93,10 @@ class PanelCleanTest {
             idle(PanelClean.AFTER_DIALOG_MS - 100)
             assertTrue("nothing before the window has had time to go: $cleans", cleans.isEmpty())
             idle(200)
-            assertEquals(listOf(screen() to UpdateQuality.CLEAN), cleans)
+            // the clean and the page asked for together (PanelClean.flash withPage, 2026-11-14): one update on the panel
+            assertEquals(listOf(screen() to UpdateQuality.CLEAN, screen() to UpdateQuality.TEXT), cleans)
             idle(2_000)
-            assertEquals("once", 1, cleans.size)
+            assertEquals("once", 2, cleans.size)
         } finally { Design.setDark(false) }
     }
 
@@ -579,7 +580,7 @@ class PanelCleanTest {
         screen(false); shelf.pause().stop(); screen(true)
         shelf.restart().start().resume().windowFocusChanged(true)
         idle(PanelClean.AFTER_DIALOG_MS + 100)
-        assertEquals("the shelf back from sleep: one clean", listOf(UpdateQuality.CLEAN), cleans.map { it.second })
+        assertEquals("the shelf back from sleep: one clean, with its page", listOf(UpdateQuality.CLEAN, UpdateQuality.TEXT), cleans.map { it.second })
         cleans.clear()
         // back long after the screen came on (another app opened after the wake): left to the daemon
         screen(false); shelf.pause().stop(); screen(true)

@@ -707,7 +707,7 @@ class HealJob(unittest.TestCase):
         self.assertNotIn("com.onyx.android.ksync", run(["shell", "pm", "list", "packages"]))
         self.assertEqual(run(["shell", "settings", "get", "global", "private_dns_specifier"]).strip(), "dns.quad9.net")
 
-    def test_heal_refuses_a_bookedos_device_and_an_onyx_keyboard(self):
+    def test_heal_refuses_a_bookedos_device(self):
         base = B.fake_adb()
 
         def booked(args):
@@ -716,11 +716,25 @@ class HealJob(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("not running the stock Onyx firmware", ui.text)
 
-        def onyx_kb(args):
-            return "com.onyx.latinime/.LatinIME\n" if args[-1] == "default_input_method" else base(args)
-        ok, ui = self.heal(["1"], onyx_kb)
-        self.assertFalse(ok)
-        self.assertIn("pick another keyboard", ui.text)
+    def test_heal_never_leaves_the_device_without_a_keyboard(self):
+        """Stock 4.3.1 has only Onyx's two keyboards. Until 3.24 Heal refused while one was in use, and nobody with a
+        stock device could get past that (a user's log, 2026-12-27)."""
+        both = {"com.onyx.latinime", "com.onyx.kime"}
+        for told, stay in (("com.onyx.latinime/.LatinIME", {"com.onyx.latinime"}), ("com.onyx.kime/.Kime", {"com.onyx.kime"}),
+                           ("null", both), ("", both), ("com.gone.keyboard/.Ime", both),
+                           ("com.google.android.inputmethod.latin/.LatinIME", set())):
+            with self.subTest(told):
+                base = B.fake_adb()
+                run = lambda args: told + "\n" if args[-1] == "default_input_method" else base(args)  # noqa: B023,E731
+                ok, ui = self.heal(["1"], run)
+                self.assertTrue(ok, ui.text)
+                left = lambda: both & {x[8:] for x in base(["shell", "pm", "list", "packages"]).split()}  # noqa: B023,E731
+                self.assertEqual(left(), stay)
+                self.assertIn(f"{15 - len(stay)} packages removed", ui.text)
+                self.assertEqual(ui.text.count("still has a keyboard"), len(stay))
+                self.assertNotIn("com.onyx.android.ksync", base(["shell", "pm", "list", "packages"]))
+                self.assertTrue(self.heal(["2"], run)[0])
+                self.assertEqual(left(), both)
 
     def test_a_setting_that_does_not_take_is_reported(self):
         base = B.fake_adb()

@@ -472,8 +472,23 @@ class ReadingOptInsTest {
 
     private fun night(c: Configuration) = Configuration(c).apply { uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_YES }
 
-    /** Battery Saver's dark theme, or the system's Dark theme: the book stays open where it is, not opened again. */
+    /** With nothing chosen (System default, 0.1.5) the system's Dark theme rebuilds the page in the other palette, at its place. */
+    @Test fun aSystemNightModeSwitchTurnsTheBookDarkAtItsPlace() {
+        val id = Reading.addBook(ctx, page = 20, pages = 28, anchor = FakeBook.run(2180, 2187))
+        val fake = FakeBook()
+        val ctl = Reading.controller(ctx, id, fake)
+        com.bookedos.reader.ui.ReaderActivity.openBook = { _, _ -> fake }
+        val a = ctl.setup().windowFocusChanged(true).get(); Reading.settle(a)
+        assertFalse(com.bookedos.reader.ui.Design.dark)
+        ctl.configurationChange(night(a.resources.configuration)); Reading.settle(a); val b = ctl.get(); Reading.settle(b)
+        assertNotSame("built again", a, b)
+        assertTrue(com.bookedos.reader.ui.Design.dark)
+        assertEquals(20 to 28, b.place)
+    }
+
+    /** Light or Dark chosen: Battery Saver's dark theme, or the system's, leaves the book open where it is. */
     @Test fun aSystemNightModeSwitchKeepsTheBookOpen() {
+        Prefs(ctx).theme = Prefs.THEME_LIGHT
         val id = Reading.addBook(ctx, page = 20, pages = 28, anchor = FakeBook.run(2180, 2187))
         var opens = 0
         val fake = FakeBook()
@@ -492,6 +507,7 @@ class ReadingOptInsTest {
 
     @Config(sdk = [35], shadows = [FakeLibbyWebView::class])
     @Test fun aSystemNightModeSwitchLeavesTheLibbyWindowAlone() {
+        Prefs(ctx).theme = Prefs.THEME_LIGHT      // chosen; with System default it takes the other palette in place
         val ctl = FakeLibby.open(ctx)
         val a = ctl.get()
         ctl.configurationChange(night(a.resources.configuration)); idle(LibbyReadActivity.REFLOW_MS + 500)

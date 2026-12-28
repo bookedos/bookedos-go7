@@ -9,7 +9,8 @@ import android.content.Context
  * data_extraction_rules.xml) and never goes into Export settings.
  */
 class LibbyStore(ctx: Context) {
-    private val p = ctx.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+    private val app = ctx.applicationContext
+    private val p = app.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
     /** Shown as a tab on the shelf. Off until switched on in Settings. */
     var enabled: Boolean
@@ -19,7 +20,7 @@ class LibbyStore(ctx: Context) {
     /** The linked device's identity (a JWT, sent as the bearer token), or "" when not linked. */
     var identity: String
         get() = p.getString("identity", "") ?: ""
-        set(v) { synchronized(LOCK) { p.edit().putString("identity", v).remove("lost").apply() } }
+        set(v) { synchronized(LOCK) { p.edit().putString("identity", v).remove("lost").apply(); LibbyKeepLinked.follow(app, v.isNotEmpty()) } }
 
     /**
      * [next] kept as the identity only while [was] is still the one kept: a renewal (the tab's worker renewing an identity
@@ -29,6 +30,7 @@ class LibbyStore(ctx: Context) {
     fun swapIdentity(was: String, next: String): Boolean = synchronized(LOCK) {
         if (identity != was) return false
         p.edit().putString("identity", next).remove("lost").apply()
+        if (was.isEmpty()) LibbyKeepLinked.follow(app, next.isNotEmpty())
         true
     }
 
@@ -175,7 +177,7 @@ class LibbyStore(ctx: Context) {
     /** Forget the account on this reader (Libby keeps it; the phone is untouched), with the results searched for it. */
     fun unlink() {
         // under the lock: a renewal landing at the same moment (swapIdentity) must not write the account back (review R10)
-        synchronized(LOCK) { p.edit().remove("identity").remove("lost").remove("shelf").remove("shelfAt").remove("searchCard").remove("searchIn").remove("refusedCards").apply() }
+        synchronized(LOCK) { p.edit().remove("identity").remove("lost").remove("shelf").remove("shelfAt").remove("searchCard").remove("searchIn").remove("refusedCards").apply(); LibbyKeepLinked.follow(app, linked = false) }
         LibbyPlugin.forget()
     }
 

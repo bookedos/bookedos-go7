@@ -1,10 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Only ever used for the one-time handwriting model download. Nothing else here reaches the
-         network, and with the model already present the app works with radios off. -->
-    <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Notes never goes online: the handwriting model is in the APK and nothing else needs a network. ONNX Runtime's own
+         manifest asks for both of these, for its usage reporting (see its provider below); taken out here, whichever
+         library asks. -->
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
 
     <uses-feature android:name="android.hardware.touchscreen.pen" android:required="false" />
 
@@ -20,6 +22,14 @@
         android:supportsRtl="true"
         android:hardwareAccelerated="true"
         android:theme="@style/Theme.InkNotes">
+
+        <!-- ONNX Runtime's usage reporting to Microsoft: this provider made its upload client at every start of the app.
+             Reading handwriting does not use it (OrtEnvironment loads the engine by itself). App also switches the
+             reporting off inside the engine. -->
+        <provider
+            android:name="ai.onnxruntime.TelemetryInitializer"
+            android:authorities="${applicationId}.onnxruntime_telemetry_initializer"
+            tools:node="remove" />
 
         <activity
             android:name=".ui.LibraryActivity"

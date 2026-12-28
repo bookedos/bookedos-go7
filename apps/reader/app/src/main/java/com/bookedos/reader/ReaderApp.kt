@@ -17,8 +17,8 @@ class ReaderApp : Application() {
         // "Quiet while reading" left on by a process that died with a book in front: off again (ui/Quiet.kt). An update or
         // a reboot starts the process for this (QuietReceiver), so it does not wait for the app to be opened.
         com.bookedos.reader.ui.Quiet.appStarted(this)
-        // the Libby link renewed once a day in the background, so a week away from Libby does not sign it out
-        com.bookedos.reader.plugin.libby.LibbyKeepLinked.schedule(this)
+        // while Libby is linked, the link looked at once a day in the background, so a week away does not sign it out
+        com.bookedos.reader.plugin.libby.LibbyKeepLinked.follow(this)
         // the launcher icon follows the theme while the app runs (IconTheme.kt)
         IconTheme.install(this)
     }

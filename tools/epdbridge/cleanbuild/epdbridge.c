@@ -621,8 +621,19 @@ static void gms_doze_tick(void) {
     gms_doze_applied = cfg_gms_doze;
     fprintf(stderr, "epdbridge: gms_doze=%d: Play services %s Doze's system exemption list\n", cfg_gms_doze, cfg_gms_doze ? "taken off" : "put back on");
 }
-static int audio_playing(void) { return shell_int("/system/bin/dumpsys media.audio_flinger 2>/dev/null | /system/bin/grep -c 'Standby: no'") > 0; }
-static double deep_wait_s(void) { return cfg_sleep_fast && !fast_audio_hold ? (double)cfg_sleep_fast_s : cfg_deep_sleep_min * 60.0; }
+static int audio_out_busy(const char *l, int *out);   /* one line of that report (rules_pure) */
+static int audio_playing(void) {
+    FILE *f = popen("/system/bin/dumpsys media.audio_flinger 2>/dev/null", "r"); if (!f) return 0;
+    char l[256]; int out = 0, n = 0; while (fgets(l, sizeof l, f)) n += audio_out_busy(l, &out);
+    pclose(f); return n > 0;
+}
+static double deep_base_s(void) { return cfg_sleep_fast && !fast_audio_hold ? (double)cfg_sleep_fast_s : cfg_deep_sleep_min * 60.0; }
+/* The next ask after one that could not go in (2026-12-27, OS review O3 and O10, see deep_retry_wait): 0 = the plain wait.
+   It counts only for the sleep it was set in (deep_gen, moved on by every wake), so each sleep starts with the plain wait;
+   an unplug clears it. */
+static int deep_gen;
+static double deep_retry_s = 0; static int deep_retry_gen = 0, deep_tries = 0;
+static double deep_wait_s(void) { return deep_retry_s > 0 && deep_retry_gen == __atomic_load_n(&deep_gen, __ATOMIC_ACQUIRE) ? deep_retry_s : deep_base_s(); }
 static void deep_state_write(int wifi, int bt) { FILE *f = fopen(DEEP_STATE_FILE, "w"); if (f) { fprintf(f, "wifi=%d bt=%d\n", wifi, bt); fclose(f); } }
 /* A daemon started while the last one was in extreme sleep (the file is there): the radios it switched off go back on now. */
 static void deep_state_restore(void) {
@@ -642,8 +653,29 @@ static volatile int alarm_rang = 0; /* set by the alarm thread; the poller acts 
 static double sleep_deadline(double deep_since, double deep_wait, int deep_done, double off_since_at, int off_min);
 static int off_due(double t, double off_since_at, int off_min, int going_off);
 static int sleep_hold_after(int rang, int bouncing, int kept);
+static int doze_answer(const char *a);
+static double deep_retry_wait(int why, int tries, double wait);
 static double sleep_clock(void) { return cfg_sleep_alarm ? boot_now() : now(); }
+static void shell_line(const char *cmd, char *b, size_t n) { b[0] = 0; FILE *f = popen(cmd, "r"); if (!f) return; if (!fgets(b, (int)n, f)) b[0] = 0; pclose(f); b[strcspn(b, "\r\n")] = 0; }
 static int shell_int(const char *cmd) { char b[32] = {0}; FILE *f = popen(cmd, "r"); if (!f) return 0; if (!fgets(b, sizeof b, f)) b[0] = 0; pclose(f); return atoi(b); }
+/* Deep idle, with the system's answer read (2026-12-27, OS review S2): it was thrown away and "deep idle forced" logged
+   while the system answered "not enabled" (config_enableAutoPowerModes was false since the LineageOS base). A system with
+   Doze off is told once to turn it on (it holds until the next boot; a new image has it on by config), then asked again.
+   1: the chip's deep idle is in force. */
+static int doze_force(void) {
+    static int enable_tried = 0; char a[160];
+    for (;;) {
+        shell_line("/system/bin/dumpsys deviceidle force-idle 2>/dev/null", a, sizeof a);
+        int r = doze_answer(a);
+        if (r == 0 && !enable_tried) {
+            enable_tried = 1; system("/system/bin/dumpsys deviceidle enable >/dev/null 2>&1");
+            fprintf(stderr, "epdbridge: extreme sleep: Doze was off in this system, turned on until the next boot\n");
+            continue;
+        }
+        if (r != 1) fprintf(stderr, "epdbridge: extreme sleep: deep idle refused: %s\n", a[0] ? a : "no answer");
+        return r == 1;
+    }
+}
 static int on_charger(void) { return shell_int("/system/bin/dumpsys battery 2>/dev/null | /system/bin/grep -cE 'powered: true'") > 0; }
 /* the chip kept awake from an alarm until the poller has acted on it */
 static void sleep_hold(int on) {
@@ -722,12 +754,25 @@ static void deep_sleep_tick(double t) {
     if (deep_restore_at > 0 && now() - deep_restore_at < 20.0) { deep_off_at = t; sleep_alarm_arm(); return; }   /* the last wake's radio restore may still be running: wait again */
     if (t - deep_off_at < deep_wait_s()) return;
     int gen = __atomic_load_n(&deep_gen, __ATOMIC_ACQUIRE);   /* a wake from here on moves it (see deep_gen) */
-    /* on a charger (as Android sees it, so a test can say "unplugged" while the cable stays in): nothing to save; ask again after the same wait */
-    if (on_charger()) { if (__atomic_load_n(&deep_gen, __ATOMIC_ACQUIRE) == gen) { deep_off_at = t; sleep_alarm_arm(); } return; }
+    if (deep_retry_gen != gen) { deep_retry_gen = gen; deep_retry_s = 0; deep_tries = 0; }
+    /* on a charger (as Android sees it, so a test can say "unplugged" while the cable stays in): nothing to save; the unplug (POWER plugged=0) starts the wait again, and it is asked every 5 min in case that word was missed (2026-12-27: it was asked every 10 s all night) */
+    if (on_charger()) { if (__atomic_load_n(&deep_gen, __ATOMIC_ACQUIRE) == gen) { deep_off_at = t; deep_retry_s = deep_retry_wait(0, 0, deep_base_s()); sleep_alarm_arm(); } return; }
+    deep_retry_s = 0;
     if (cfg_sleep_fast && !fast_audio_hold) {
         /* sleep_fast: only once the sleep screen is on the panel and the sleep is a plain one (no bounce, turn-off or wake under way): else the wait starts again */
-        if (!sleep_screen_up()) { if (__atomic_load_n(&deep_gen, __ATOMIC_ACQUIRE) == gen) { deep_off_at = t; sleep_alarm_arm(); } return; }
-        if (audio_playing()) { fast_audio_hold = 1; fast_audio_holds++; if (__atomic_load_n(&deep_gen, __ATOMIC_ACQUIRE) == gen) sleep_alarm_arm(); fprintf(stderr, "epdbridge: extreme sleep: audio is playing, the %d min wait stands\n", cfg_deep_sleep_min); return; }
+        if (!sleep_screen_up()) {
+            if (__atomic_load_n(&deep_gen, __ATOMIC_ACQUIRE) == gen) {
+                deep_off_at = t; deep_retry_s = deep_retry_wait(1, ++deep_tries, deep_base_s()); sleep_alarm_arm();
+                if (deep_tries == 6) fprintf(stderr, "epdbridge: extreme sleep: the display is off without our sleep, %d tries: asking every %.0f min from now on\n", deep_tries, deep_retry_s / 60.0);
+            }
+            return;
+        }
+        if (audio_playing()) { if (__atomic_load_n(&deep_gen, __ATOMIC_ACQUIRE) != gen) return; fast_audio_hold = 1; fast_audio_holds++; sleep_alarm_arm(); fprintf(stderr, "epdbridge: extreme sleep: audio is playing, the %d min wait stands\n", cfg_deep_sleep_min); return; }
+    } else if (audio_playing()) {
+        /* the long wait is over and it still plays, with "Radios off immediately" on or off (2026-12-27, OS review O3: Bluetooth and Wi-Fi audio was cut at 15 min):
+           asked again after another such wait, so the alarm wakes the chip no more often than it did */
+        if (__atomic_load_n(&deep_gen, __ATOMIC_ACQUIRE) == gen) { deep_off_at = t; deep_retry_s = deep_retry_wait(2, 0, deep_base_s()); sleep_alarm_arm(); fprintf(stderr, "epdbridge: extreme sleep: audio is still playing, asking again in %.0f min\n", deep_retry_s / 60.0); }
+        return;
     }
     { int w = shell_int("/system/bin/settings get global wifi_on 2>/dev/null"); deep_wifi = w == 1 || w == 2; }   /* 2: on inside airplane mode (2026-10-20) */
     deep_bt = shell_int("/system/bin/settings get global bluetooth_on 2>/dev/null") == 1;
@@ -735,14 +780,14 @@ static void deep_sleep_tick(double t) {
     deep_state_write(deep_wifi, deep_bt);   /* before switching off (review 2026-11-21, finding 6): a restart part-way through still restores */
     if (deep_wifi) system("/system/bin/svc wifi disable >/dev/null 2>&1");
     if (deep_bt) system("/system/bin/svc bluetooth disable >/dev/null 2>&1");
-    system("/system/bin/dumpsys deviceidle force-idle >/dev/null 2>&1");
+    int doze = doze_force();
     if (cfg_touch_sleep) touch_sleep(1);
     if (!cfg_vol_wake) vol_sleep(1);
     __atomic_store_n(&deep_asleep, 1, __ATOMIC_RELEASE);
     eng_state_save(t, 1, "extreme sleep");
     if (cfg_sleep_fast && !fast_audio_hold) fast_entries++;
     sleep_alarm_arm();
-    fprintf(stderr, "epdbridge: extreme sleep: entered %.0f s after the display went off (%s); wifi %s, bluetooth %s, deep idle forced\n", t - deep_off_at, cfg_sleep_fast && !fast_audio_hold ? "sleep_fast" : "the timer", deep_wifi ? "off" : "was off", deep_bt ? "off" : "was off");
+    fprintf(stderr, "epdbridge: extreme sleep: entered %.0f s after the display went off (%s); wifi %s, bluetooth %s, deep idle %s\n", t - deep_off_at, cfg_sleep_fast && !fast_audio_hold ? "sleep_fast" : "the timer", deep_wifi ? "off" : "was off", deep_bt ? "off" : "was off", doze ? "forced" : "not in force");
     if (__atomic_load_n(&deep_gen, __ATOMIC_ACQUIRE) != gen || !screen_off) deep_leave("the display came on as it was entered");
 }
 static int sleep_purpose_now(void);
@@ -766,6 +811,8 @@ static void off_tick(double t, int rang) {
     if (!rang || alarm_fd < 0 || !screen_off) return;
     if (!off_due(t, off_since, cfg_off_after_min, sleep_purpose_now() >= 2)) return;
     if (on_charger()) { off_since = t; sleep_alarm_arm(); fprintf(stderr, "epdbridge: turning off: on a charger, asking again after %d min\n", cfg_off_after_min); return; }
+    /* an audiobook with the display off is use, not sleep (2026-12-27, OS review O3): the turn-off waits until it stops */
+    if (audio_playing()) { if (screen_off) { off_since = t; sleep_alarm_arm(); } fprintf(stderr, "epdbridge: turning off: audio is playing, asking again after %d min\n", cfg_off_after_min); return; }
     fprintf(stderr, "epdbridge: turning off: asleep %d min; waking the display for the powering-down page\n", cfg_off_after_min);
     off_since = 0; off_wake_tries = 0; off_bounce_at = now(); off_bounce = 1;
     system("/system/bin/input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 &");
@@ -933,6 +980,7 @@ static double km_send_ts = -1, km_pmic_on_ts = -1, km_pmic_off_ts = -1, km_lasti
 static void sc_on_send(unsigned marker, double ks); static void sc_on_off(double ks);   /* the supply cut guard (sc_*), defined after refresh_rect */
 /* who sent an update, for the send trace and the supply cut guard */
 enum { SRC_RECT, SRC_LIVE, SRC_SETTLE, SRC_CLEAN, SRC_LOCK, SRC_SLEEP, SRC_RING, SRC_RESEND, SRC_WORKER, SRC_PLOT, SRC_DARK, SRC_TAP, SRC_COUNT };
+static int cfg_pen_stats = 0;    /* config pen_stats=1: see pen_stats_tick */
 static int cfg_send_trace = 0;   /* config send_trace=1: one line per update sent, to SEND_TRACE (measurement only) */
 static void send_trace(unsigned marker, int src, int wave, int full, unsigned l, unsigned t, unsigned w, unsigned h, int rc, long frames);
 #define SEND_TRACE "/data/local/tmp/epd-sends.log"
@@ -1734,6 +1782,21 @@ static double sleep_deadline(double deep_since, double deep_wait, int deep_done,
 static int off_due(double t, double off_since_at, int off_min, int going_off) {
     return off_min > 0 && off_since_at > 0 && !going_off && t - off_since_at >= off_min * 60.0;
 }
+/* The answer of "dumpsys deviceidle force-idle": 1 in deep idle, 0 Doze is off in this system, -1 anything else (it
+   stopped on the way, or no answer). */
+static int doze_answer(const char *a) {
+    if (strstr(a, "Now forced in to deep idle")) return 1;
+    return strstr(a, "not enabled") ? 0 : -1;
+}
+/* How long extreme sleep waits, s, before it asks again after an ask that could not go in. [why] 0: on a charger, 2: audio
+   still plays: the plain wait [wait], 5 min at least. 1: the display is off but the sleep is not ours yet: the plain wait
+   for the first five of its [tries], 15 min from the sixth on (each ask then wakes the chip for nothing). */
+static double deep_retry_wait(int why, int tries, double wait) {
+    const double least = why == 1 ? (tries >= 6 ? 900.0 : 0.0) : 300.0;
+    return wait > least ? wait : least;
+}
+/* Whether the pen counters are written (pen_stats): for E-Ink Settings' own page of them, or with the key pen_stats=1. */
+static int pen_stats_wanted(int key, const char *front) { return key || !strcmp(front, "com.bookedos.epdsettings"); }
 /* The alarm's wake lock at the end of a pass of the sleep timers (audit 2026-10-09, see sleep_timers_tick). The alarm
    thread takes it as the alarm rings ([rang]); the pass lets it go once it has acted, except while the turn-off is
    waking the display ([bouncing]), which needs the chip awake until the display is on. [kept]: still held from such a
@@ -1842,6 +1905,17 @@ static int clean_every(int manual, int own_pages, int full_every_, int leaves_re
 }
 /* Whether a whole-screen repaint goes out as a partial: Manual refresh only, and no flash is owed (see flash_owed). */
 static int repaint_soft(int manual, int waking, int owed) { return manual && !waking && !owed; }
+/* One line of audio_flinger's report: 1 when it says an OUTPUT thread is out of standby, that is, sound is playing. *out
+   carries over from line to line whether the thread being described is a live output. The report ends with a log of the
+   last 16 threads that were closed ("- " before each line), as they were at that moment: the five microphone threads the
+   Go 7 opens and closes at start read "Standby: no" there for good (2026-12-27). Counting every such line said "audio is
+   playing" always, so "Radios off immediately" waited the long wait and, asked again after that wait too, extreme sleep
+   would never have been entered. Headphones that dropped mid-song leave an output there in the same way. */
+static int audio_out_busy(const char *l, int *out) {
+    if (!strncmp(l, "- ", 2) || !strncmp(l, "Historical", 10)) { *out = 0; return 0; }   /* closed threads */
+    if (strstr(l, " thread 0x") && strstr(l, ", name ")) *out = strstr(l, "Output thread 0x") != NULL;
+    return *out && strstr(l, "Standby: no") != NULL;
+}
 /* HOSTTEST END rules_pure */
 /* page_narrow: the picture the app's last whole-page update put on the panel (luma, one byte a pixel) */
 static unsigned char *page_ref = NULL; static int page_ref_ok = 0;
@@ -3920,6 +3994,7 @@ static void draw_sleep_image(void);
 static void app_cmd(const char *cmd);
 /* state_sync: E-Ink Settings answers with its current WINDOW (with the real keyguard) and ANIM_BOX lines */
 static void state_request(const char *why) { app_cmd("state_sync"); fprintf(stderr, "epdbridge: asked E-Ink Settings for the current state (%s)\n", why); }
+static void charger_read_now(void);
 static void events_tick(double t) {
     struct stat st; if (stat(EVENTS_FILE, &st) != 0) return;
     /* start at the end: what is there was before us, a log of one-shot commands not to run again (POWER_OFF, TZ_SET ...).
@@ -4548,6 +4623,7 @@ static void parse_conf(const char *path) {
         else if (!strcmp(k, "a2_full")) a2_full = atoi(v);
         else if (!strcmp(k, "verbose")) verbose = atoi(v);
         else if (!strcmp(k, "supply_guard")) cfg_supply_guard = atoi(v);   /* 1 (default) re-send updates cut by the panel supply timer, 0 log only, 2 test: re-send as sent */
+        else if (!strcmp(k, "pen_stats")) cfg_pen_stats = atoi(v);         /* 1: the pen counters are written whatever app is in front (lab scripts) */
         else if (!strcmp(k, "send_trace")) cfg_send_trace = atoi(v);       /* 1: one line per update sent, to /data/local/tmp/epd-sends.log */
         else if (!strcmp(k, "idle_clean_s")) idle_clean_s = atoi(v);
         else if (!strcmp(k, "wake_wave")) { int w = atoi(v); cfg_wake_wave = (w == 2 || w == 12) ? w : 12; }
@@ -4953,7 +5029,7 @@ static void load_conf(void) {
     cfg_setup_deep = 1;
     cfg_setup_quiet = 1;
     cfg_wave_dither = 0;      /* likewise: this one repaints every update in 1 bit, so it must not survive its own key being deleted */
-    cfg_supply_guard = 1; cfg_send_trace = 0;   /* removed keys: the guard back on, the trace off */
+    cfg_supply_guard = 1; cfg_send_trace = 0; cfg_pen_stats = 0;   /* removed keys: the guard back on, the trace off */
     cfg_type_ms = 300; cfg_caret_skip = 1; cfg_type_wave = WAVE_A2; cfg_type_clean_full = 1; cfg_type_y1 = 2; cfg_type_split = 1; cfg_type_line = 1; cfg_type_line_ms = 600; cfg_coord = 1; cfg_type_quiet_ms = 1500;
     cfg_engine_mode = ENG_OBSERVE; cfg_engine_goal = GOAL_AUTO; cfg_engine_mod_classify = cfg_engine_mod_ghost = cfg_engine_mod_profiles = cfg_engine_mod_adapt = 1; cfg_engine_reset = 0; n_eng_apps = 0; n_light_apps = 0; cfg_light_edit[0] = 0;   /* a removed key means the default */
     cfg_wet_tone = 1;   /* a removed key means the default, dots (wet_tone=0 for solid wet lines) */
@@ -5233,11 +5309,18 @@ static void handle_event(const char *line) {
             system(cmd); fprintf(stderr, "epdbridge: light cover: asleep, %s\n", lc_armed ? "armed: wake-up proximity only" : "not armed: sensors off");
         }
     } else if (!strncmp(ev, "POWER plugged=", 14)) {
+        charger_read_now();   /* the status bar strip's hold (charger_thread) */
+        /* plugged in while in extreme sleep (2026-12-27): deep idle is really in force now, and it would keep Android from
+           its charging work (preparing apps for speed, storage trim) all night. Lifted; the radios stay off until the wake. */
+        if (atoi(ev + 14) != 0 && __atomic_load_n(&deep_asleep, __ATOMIC_ACQUIRE)) {
+            system("/system/bin/dumpsys deviceidle unforce </dev/null >/dev/null 2>&1 &");
+            fprintf(stderr, "epdbridge: extreme sleep: on a charger, deep idle lifted\n");
+        }
         /* charger deadlines (speed and battery plan step 6, 2026-11-24): on a charger both timers ask again after each wait
            (deep_sleep_tick, off_tick), so after an unplug extreme sleep and the turn-off came up to one more wait late. The
            unplug (E-Ink Settings, display off too) starts both waits from now; a missed word leaves the old behaviour. */
         if (atoi(ev + 14) == 0 && screen_off && !__atomic_load_n(&deep_asleep, __ATOMIC_ACQUIRE) && !off_bounce) {
-            double c = sleep_clock(); deep_off_at = c; off_since = c; sleep_alarm_arm();
+            double c = sleep_clock(); deep_off_at = c; off_since = c; deep_retry_s = 0; deep_tries = 0; sleep_alarm_arm();
             fprintf(stderr, "epdbridge: unplugged with the display off: extreme sleep and turn-off waits start now\n");
         }
     } else if (!strncmp(ev, "COVER_SENSE", 11)) {
@@ -6877,6 +6960,14 @@ static void first_boot_defaults(void) {
        only helps location accuracy; nothing on the reader needs it) */
     system("/system/bin/cmd settings put global wifi_scan_always_enabled 0 >/dev/null 2>&1");
     system("/system/bin/cmd settings put global ble_scan_always_enabled 0 >/dev/null 2>&1");
+    /* Location and Bluetooth start off on a fresh install (2026-12-27, OS review S14 and S15; the owner). Once, before
+       setup is finished: a device already set up keeps what it has, even if this function's marker was lost. Setup's
+       location page shows and keeps the state it finds, and has the switch; its Bluetooth page never shows here. The
+       Palma keeps the system's defaults (not asked for there). */
+    if (!IS_PALMA && shell_int("/system/bin/settings get secure user_setup_complete 2>/dev/null") != 1) {
+        system("/system/bin/cmd location set-location-enabled false --user 0 >/dev/null 2>&1");
+        system("/system/bin/svc bluetooth disable >/dev/null 2>&1");
+    }
     /* the app's accessibility service feeds the bridge screen/keyguard/window events */
     system("/system/bin/cmd settings put secure enabled_accessibility_services com.bookedos.epdsettings/com.bookedos.epdsettings.EinkEventService >/dev/null 2>&1");
     system("/system/bin/cmd settings put secure accessibility_enabled 1 >/dev/null 2>&1");
@@ -7539,10 +7630,10 @@ static void pen_stats_tick(double t) { SECT("pen_stats_tick");
     if (pen_fd < 0) return;
     /* 2026-09-26 sweep: about 110 counters were formatted and the file rewritten on /data every 2 to 3 s all night.
        Nobody writes with the display off, so nothing is built or written then; the first tick with the display
-       back writes it again. It is NOT limited to E-Ink Settings being in front, although that is its only reader
-       in the app: the lab scripts read it while BookedNotes is in front (scripts/pen-ab.sh waits for it to show a
-       new setting, scripts/gsi/inknotes-latency.sh and penlat-run.sh read the counters after a run). */
-    if (screen_off || sleeping) return;
+       back writes it again. 2026-12-27 (OS review O5): only while E-Ink Settings, its only reader in the app, is in
+       front, or with pen_stats=1 in epd.override: the lab scripts read it with other apps in front and set the key
+       (scripts/pen-ab.sh, scripts/gsi/inknotes-latency.sh, tools/perf-sweep/run.sh and others). */
+    if (screen_off || sleeping || !pen_stats_wanted(cfg_pen_stats, fg_pkg)) return;
     if (t - pen_stats_at < 2.0) return;
     pen_stats_at = t;
     double la50, la90, lamx, lp50, lp90, lpmx, ls50, ls90, lsmx, lt50, lt90, ltmx;
@@ -7833,29 +7924,41 @@ static _Atomic int charger_now = -1;
    reading after that is adopted silently, since a cable plugged in during the night must not hold the strip for
    2.2 s after the wake paint. */
 static pthread_mutex_t charger_m = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t charger_cv = PTHREAD_COND_INITIALIZER;
-static int charger_paused = 0;                  /* under charger_m */
+static int charger_paused = 0, charger_kick = 0; /* under charger_m */
+/* 2026-12-27 (OS review O4): five reads a second whenever the display was on, only to notice a plug. E-Ink Settings
+   reports the plug (POWER plugged=0/1, the broadcast of the same change SystemUI's chip comes from): the event has the
+   thread read at once, and a read every 5 s covers a word that never came. The thread stays the only writer of
+   charger_now, so a read under way when the event comes cannot undo it: the kick makes it read again. */
+#define CHARGER_READ_S 5.0
+static void charger_read_now(void) { pthread_mutex_lock(&charger_m); charger_kick = 1; pthread_cond_signal(&charger_cv); pthread_mutex_unlock(&charger_m); }
 static int charger_dark = 0, charger_adopt = 0; /* main loop only */
 static void *charger_thread(void *arg) {
     (void)arg;
     for (;;) {
         pthread_mutex_lock(&charger_m);
         if (charger_paused) { charger_now = -1; while (charger_paused) pthread_cond_wait(&charger_cv, &charger_m); }
+        charger_kick = 0;
         pthread_mutex_unlock(&charger_m);
         int on;
         if (cfg_charger_path[0]) on = read_int(cfg_charger_path, 0) ? 1 : 0;
         else on = (read_int("/sys/class/power_supply/usb/online", 0) || read_int("/sys/class/power_supply/dc/online", 0)) ? 1 : 0;
         charger_now = on;
-        usleep(200000);
+        if (cfg_charger_path[0]) { usleep(200000); continue; }   /* the test hook has no event: as often as before */
+        double until = now() + CHARGER_READ_S; struct timespec ts = { (time_t)until, (long)((until - (double)(time_t)until) * 1e9) };
+        pthread_mutex_lock(&charger_m);
+        while (!charger_paused && !charger_kick && pthread_cond_timedwait(&charger_cv, &charger_m, &ts) == 0) {}
+        pthread_mutex_unlock(&charger_m);
     }
     return NULL;
 }
 static void charger_tick(double t) { SECT("charger_tick");
     static int started = 0;
-    if (!started) { started = 1; pthread_t th; if (pthread_create(&th, NULL, charger_thread, NULL) == 0) pthread_detach(th); }
+    if (!started) { started = 1; pthread_condattr_t ca; pthread_condattr_init(&ca); pthread_condattr_setclock(&ca, CLOCK_MONOTONIC); pthread_mutex_lock(&charger_m); pthread_cond_init(&charger_cv, &ca); pthread_mutex_unlock(&charger_m);   /* now()'s clock: a clock set by the network must not stretch the wait */
+        pthread_t th; if (pthread_create(&th, NULL, charger_thread, NULL) == 0) pthread_detach(th); }
     int dark = screen_off || sleeping;   /* pause and resume the reads (2026-09-26 sweep, see charger_thread) */
     if (dark != charger_dark) {
         charger_dark = dark; if (dark) charger_adopt = 1;
-        pthread_mutex_lock(&charger_m); charger_paused = dark; if (!dark) pthread_cond_signal(&charger_cv); pthread_mutex_unlock(&charger_m);
+        pthread_mutex_lock(&charger_m); charger_paused = dark; pthread_cond_signal(&charger_cv); pthread_mutex_unlock(&charger_m);
     }
     if (dark) return;
     int on = charger_now;

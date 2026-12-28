@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The home screen's long-press menu: it opens E-Ink Settings' Pictures page (WallpaperActivity); the Wallpaper & style
+         app is not in the image since 2026-12-27 -->
+    <string name="styles_wallpaper_button_text">Wallpaper</string>
+</resources>

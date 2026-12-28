@@ -211,6 +211,9 @@ private val PAGES = mapOf(
     "more" to "More settings", "dev" to "Developer tools")
 private val PARENT = mapOf("styles" to "appearance", "calibration" to "appearance", "cleanup" to "refresh", "timing" to "buttons",
     "pen_details" to "pen", "dev" to "more")
+/** Asked for the wallpaper: by Android's own request, or by name (the alias in the manifest). */
+internal fun opensPictures(action: String?, cls: String?) =
+    action == Intent.ACTION_SET_WALLPAPER || cls == "com.bookedos.epdsettings.WallpaperActivity"
 /** Pages whose settings are the same for every app: they always edit the device. */
 private val DEVICE_PAGES = setOf("cleanup", "timing", "sleep", "pictures", "pen", "pen_details", "more")
 
@@ -233,7 +236,11 @@ fun SettingsScreen(activity: ComponentActivity, launchIntent: Intent?) {
     }
     var apps by remember { mutableStateOf(emptyList<InstalledApp>()) }
     LaunchedEffect(Unit) { apps = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { launchableApps(activity) } }
-    var page by remember { mutableStateOf(if (launchIntent?.getStringExtra("section") == "buttons") "buttons" else null) }
+    // "Wallpaper" on the home screen's long-press menu and in Settings opens Pictures (WallpaperActivity, 2026-12-27); Back
+    // then returns there, not to this app's first page
+    val forWallpaper = opensPictures(launchIntent?.action, launchIntent?.component?.className)
+    var page by remember { mutableStateOf(if (forWallpaper) "pictures" else if (launchIntent?.getStringExtra("section") == "buttons") "buttons" else null) }
+    fun back() { if (forWallpaper && page == "pictures") activity.finish() else page = PARENT[page] }
     var penStats by remember { mutableStateOf(emptyMap<String, String>()) }
     var engineLog by remember { mutableStateOf(emptyList<String>()) }
     var engineProfiles by remember { mutableStateOf(emptyList<String>()) }
@@ -286,7 +293,7 @@ fun SettingsScreen(activity: ComponentActivity, launchIntent: Intent?) {
         val want = if (resumed && picking == null) scope else ""
         if (config.lightEdit != want) update(config.copy(lightEdit = want))
     }
-    androidx.activity.compose.BackHandler(enabled = p != null || picking != null) { if (picking != null) picking = null else page = PARENT[p] }
+    androidx.activity.compose.BackHandler(enabled = p != null || picking != null) { if (picking != null) picking = null else back() }
     val sc = config.scope(scope)
 
     Column(modifier = Modifier.fillMaxSize().background(paper).statusBarsPadding().navigationBarsPadding()) {
@@ -306,7 +313,7 @@ fun SettingsScreen(activity: ComponentActivity, launchIntent: Intent?) {
         }
         PageHeader(title, subtitle, onBack = when {
             picking != null -> ({ picking = null })
-            p != null -> ({ page = PARENT[p] })
+            p != null -> ({ back() })
             else -> null
         })
         // home keeps its place while a page is open; each page opens at its top

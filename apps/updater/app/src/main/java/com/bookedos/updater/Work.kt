@@ -18,11 +18,14 @@ import com.bookedos.updater.core.Release
  */
 object Work {
     private const val TAG = "BookedUpdater"
+    const val STEP = 5
     private val main = Handler(Looper.getMainLooper())
 
     private lateinit var updates: Updates
     var phase = Phase.IDLE; private set
     var percent = 0; private set
+    /** Minutes left of the download or install, once that can be said. */
+    var minutesLeft: Int? = null; private set
     var message: String? = null; private set
     var offered: Release? = null; private set
     private var marker: Marker? = null
@@ -88,14 +91,19 @@ object Work {
         if (phase != Phase.IDLE || marker != null) return
         // the power rule is asked at the tap, never kept from an earlier look
         if (!updates.enoughPower()) { message = "Charge to 30% or plug in, then install."; changed(); return }
-        phase = Phase.DOWNLOADING; percent = 0; message = null; changed()
+        phase = Phase.DOWNLOADING; percent = 0; minutesLeft = null; message = null; changed()
         Thread {
             var problem: String? = null
             try {
+                var from = -1L; var since = 0L                 // a download carried on starts part way: the pace is this run's
                 updates.download(release) { have ->
+                    // or starts over, when the server sends the whole file again
+                    if (from < 0 || have < from) { from = have; since = SystemClock.elapsedRealtime() }
                     val p = (have * 100 / maxOf(1L, release.size)).toInt().coerceIn(0, 100)
+                    val ms = SystemClock.elapsedRealtime() - since
+                    val left = if (ms < 5_000 || have <= from) null else (((release.size - have) * ms / (have - from) + 59_999) / 60_000).toInt()
                     // a step of ten: every repaint of the panel costs a flash
-                    main.post { if (phase == Phase.DOWNLOADING && p / 10 != percent / 10) { percent = p; changed() } }
+                    main.post { if (phase == Phase.DOWNLOADING && p / 10 != percent / 10) { percent = p; minutesLeft = left; changed() } }
                 }
             } catch (e: Exception) { Log.w(TAG, "download failed", e); problem = e.message ?: "The download did not work" }
             main.post {
@@ -137,7 +145,7 @@ object Work {
         }
         marker = m
         phase = if (action == Marker.INSTALL) Phase.INSTALLING else Phase.RESTARTING
-        message = null; changed(); poll()
+        percent = 0; minutesLeft = null; message = null; changed(); poll()
     }
 
     /** Reads the status every half second while a marker is out; no requests of our own meanwhile. */
@@ -149,7 +157,14 @@ object Work {
                 val m = marker
                 if (m == null) { polling = false; return }
                 when (val o = Pending.reconcile(m, updates.status(), System.currentTimeMillis())) {
-                    Outcome.Keep -> { main.postDelayed(this, 500); return }
+                    Outcome.Keep -> {
+                        // a step of five: every repaint of the panel costs a flash
+                        val p = if (m.action == Marker.INSTALL) updates.progress(m.id) else null
+                        if (p != null && (p.first / STEP != percent / STEP || (minutesLeft == null && p.second != null))) {
+                            percent = p.first; minutesLeft = p.second; changed()
+                        }
+                        main.postDelayed(this, 500); return
+                    }
                     is Outcome.Done -> { if (o.error != null) message = o.error }
                     is Outcome.Expired -> message = o.message
                 }
@@ -194,12 +209,12 @@ object Work {
     /** For the tests: start from nothing. */
     internal fun resetForTest() {
         main.removeCallbacksAndMessages(null)
-        phase = Phase.IDLE; percent = 0; message = null; offered = null; marker = null; polling = false; later = false; lastSeen = null; listeners.clear()
+        phase = Phase.IDLE; percent = 0; minutesLeft = null; message = null; offered = null; marker = null; polling = false; later = false; lastSeen = null; listeners.clear()
     }
 
     /** For the screenshot tests: put the page in a phase without network or engine. */
-    internal fun setForTest(phase: Phase, percent: Int = 0, message: String? = null, offered: Release? = null) {
-        this.phase = phase; this.percent = percent; this.message = message; this.offered = offered
+    internal fun setForTest(phase: Phase, percent: Int = 0, message: String? = null, offered: Release? = null, minutesLeft: Int? = null) {
+        this.phase = phase; this.percent = percent; this.minutesLeft = minutesLeft; this.message = message; this.offered = offered
         changed()
     }
 

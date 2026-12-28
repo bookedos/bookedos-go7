@@ -23,7 +23,8 @@ if [ "$1" = --compile ]; then
   sleep 20
   OK=1
   for p in com.bookedos.epdsettings com.bookedos.clock com.bookedos.reader com.bookedos.inknotes com.bookedos.keyboard \
-           com.bookedos.updater com.google.android.apps.nexuslauncher com.android.launcher3 com.android.systemui com.android.settings; do
+           com.bookedos.updater com.bookedos.adblock com.bookedos.appsetup com.bookedos.calculator com.bookedos.feeds \
+           com.bookedos.files com.bookedos.weather com.google.android.apps.nexuslauncher com.android.launcher3 com.android.systemui com.android.settings; do
     pm path "$p" >/dev/null 2>&1 || continue
     cmd package compile -m speed -f "$p" 2>/dev/null | grep -q Success || OK=0
   done
@@ -162,21 +163,23 @@ cmd window set-letterbox-style --isUserAppAspectRatioSettingsEnabled true --isUs
 # black at night in overlays/booxos-setupwizard, so Android draws black / white text on our cards. Nothing to do here:
 # the 60 s force-stop that used to sit here hid it late and cancelled the job that ends the wait once Wi-Fi is on.
 
-# Every boot (2026-11-14): what is kept off on QPR2 (tools/disabled-2026-11-13.txt, shipped as
-# /system/etc/booxos/disabled.txt): telephony, NFC, ads and Health Connect packages and Play services' Wallet parts. They
+# Every boot (2026-11-14): what is kept off on QPR2 (tools/disabled-2026-11-13.txt, or tools/disabled-lineage.txt on the
+# LineageOS base, shipped as /system/etc/booxos/disabled.txt): telephony, NFC, ads and Health Connect packages and Play services' Wallet parts. They
 # live in /data, so a fresh flash starts with them on, and a Play services update turns its components back on (13 of
-# the 45 Wallet parts were back on 2026-11-14). Only what is on again is touched: one package listing, one dump of each
-# package with listed components. To keep something on, take it out of the list (and rebuild the image).
+# the 45 Wallet parts were back on 2026-11-14). Only what is on again is touched: two package listings, one dump of each
+# installed package with listed components; a listed package that is not on this system costs nothing. To keep something on, take it out of the list (and rebuild the image).
 DL=/system/etc/booxos/disabled.txt
 [ -f /data/local/onyx/disabled-2026-11-13.txt ] && [ ! -f "$DL" ] && DL=/data/local/onyx/disabled-2026-11-13.txt
 if [ -f "$DL" ] && [ "$(cat /data/local/onyx/.disabled-boot 2>/dev/null)" != "$BOOT" ]; then
   echo "$BOOT" > /data/local/onyx/.disabled-boot
-  OFF=$(pm list packages -d --user 0 2>/dev/null)
+  ALL=$(pm list packages --user 0 2>/dev/null); OFF=$(pm list packages -d --user 0 2>/dev/null)
+  has() { printf '%s\n' "$1" | grep -qxF "package:$2"; }   # a whole line: one package's name can begin another's
   N=0
   for p in $(grep '^package ' "$DL" | cut -d' ' -f2); do
-    case "$OFF" in *"package:$p"*) ;; *) pm list packages --user 0 "$p" 2>/dev/null | grep -qx "package:$p" && pm disable-user --user 0 "$p" >/dev/null 2>&1 && N=$((N+1));; esac
+    has "$ALL" "$p" && ! has "$OFF" "$p" && pm disable-user --user 0 "$p" >/dev/null 2>&1 && N=$((N+1))
   done
   for pkg in $(grep '^component ' "$DL" | cut -d' ' -f2 | cut -d/ -f1 | sort -u); do
+    has "$ALL" "$pkg" || continue
     DIS=$(dumpsys package "$pkg" 2>/dev/null | sed -n '/disabledComponents:/,/enabledComponents:/p')
     for c in $(grep "^component $pkg/" "$DL" | cut -d' ' -f2); do
       cls=${c#*/}; case $cls in .*) cls=$pkg$cls;; esac
@@ -184,6 +187,26 @@ if [ -f "$DL" ] && [ "$(cat /data/local/onyx/.disabled-boot 2>/dev/null)" != "$B
     done
   done
   echo "kept off: $N turned off again ($DL)"
+fi
+
+# Printing off on the no-Google build (2026-12-27): the image says there is none, and this is Android's own rule for it.
+# Without the rule, the Printing page stops Settings when it is reached from Settings' search; with it, the page is empty.
+# Kept by Android, so set once per /data. Printing back: "pm set-user-restriction --user 0 no_printing 0" and a rebuild
+# without the feature line in bookedos.unavailable-features.xml.
+if [ -f /system/etc/permissions/bookedos.unavailable-features.xml ] && [ ! -f /data/local/onyx/.no-printing ]; then
+  pm set-user-restriction --user 0 no_printing 1 >/dev/null 2>&1 && touch /data/local/onyx/.no-printing
+fi
+
+# App Standby is on since 1.1.13 and was off before: on a device that updates, no app has a history of use, and Android
+# runs no background work at all for an app it takes as never used, until it is opened. The apps the person installed
+# start as rarely used instead (some background work each day); from there Android goes by use. Once per /data.
+if [ ! -f /data/local/onyx/.standby-start ]; then
+  N=0
+  for p in $(pm list packages -3 --user 0 2>/dev/null | cut -d: -f2); do
+    [ "$(am get-standby-bucket --user 0 "$p" 2>/dev/null)" = 50 ] && am set-standby-bucket --user 0 "$p" rare >/dev/null 2>&1 && N=$((N+1))
+  done
+  touch /data/local/onyx/.standby-start
+  echo "app standby: $N installed apps start as rarely used"
 fi
 
 # A fresh flash starts in the light theme (2026-11-19: "initial boot of rom would be in light mode"): the

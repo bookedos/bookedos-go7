@@ -205,8 +205,8 @@ class TodayWidget : WeatherWidget(Widgets.Kind.TODAY)
 class FullWidget : WeatherWidget(Widgets.Kind.FULL)
 
 /**
- * The one widget job: every hour (or 3 hours), on any network, only while at least one widget is placed and Widget
- * updates is not Off. Android defers it in Doze and Battery Saver as it chooses. Each pass fetches each distinct
+ * The one widget job: every hour (or 3 hours), on Wi-Fi (an unmetered network) only, only while at least one widget is
+ * placed and Widget updates is not Off. The app itself, while open, updates on any network (Weather.update). Android defers it in Doze and Battery Saver as it chooses. Each pass fetches each distinct
  * widget place once, however many widgets show it, then draws every widget once.
  */
 class WidgetJob : JobService() {
@@ -235,6 +235,7 @@ class WidgetJob : JobService() {
     companion object {
         const val PERIODIC = 1
         const val ONCE = 2
+        private const val NETWORK = JobInfo.NETWORK_TYPE_UNMETERED
 
         /** Start, change or cancel the job to match the widgets placed and the setting. */
         fun sync(ctx: Context) {
@@ -242,9 +243,10 @@ class WidgetJob : JobService() {
             val every = Weather.widgetUpdates
             if (Widgets.allIds(ctx).isEmpty() || every == WidgetUpdates.OFF) { js.cancel(PERIODIC); js.cancel(ONCE); return }
             val ms = every.hours * 3_600_000L
-            if (js.getPendingJob(PERIODIC)?.intervalMillis != ms) {
+            val job = js.getPendingJob(PERIODIC)
+            if (job?.intervalMillis != ms || job.networkType != NETWORK) {
                 js.schedule(JobInfo.Builder(PERIODIC, ComponentName(ctx, WidgetJob::class.java))
-                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPeriodic(ms).build())
+                    .setRequiredNetworkType(NETWORK).setPeriodic(ms).build())
             }
         }
 
@@ -253,7 +255,7 @@ class WidgetJob : JobService() {
             val js = ctx.getSystemService(JobScheduler::class.java) ?: return
             if (Weather.widgetUpdates == WidgetUpdates.OFF) return
             js.schedule(JobInfo.Builder(ONCE, ComponentName(ctx, WidgetJob::class.java))
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).build())
+                .setRequiredNetworkType(NETWORK).build())
         }
     }
 }

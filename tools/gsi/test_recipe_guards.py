@@ -160,6 +160,50 @@ class Pins(unittest.TestCase):
             self.assertEqual(named, {p for _d, _a, p in overlays}, cfg)
 
 
+class NoGoogleTrim(unittest.TestCase):
+    """The OS review of 1.1.12 (2026-12-27): what the no-Google image leaves out or keeps off, and what it must never touch."""
+    NEVER = ("com.android.devicelockcontroller", "com.android.phone", "com.android.providers.telephony", "com.android.server.telecom",
+             "com.android.cellbroadcastservice", "com.android.networkstack", "com.android.webview", "com.android.documentsui",
+             "com.android.providers.media.module", "com.android.permissioncontroller", "com.android.systemui", "com.android.settings",
+             "org.lineageos.setupwizard", "org.lineageos.lineagesettings")
+
+    def names(self):
+        return [l.split(None, 1)[1].strip() for l in open(R.DISABLED_LIST_LINEAGE).read().splitlines()
+                if l.strip() and not l.lstrip().startswith("#")]
+
+    def test_keep_off_list_names_only_known_kinds_once(self):
+        lines = [l for l in open(R.DISABLED_LIST_LINEAGE).read().splitlines() if l.strip() and not l.lstrip().startswith("#")]
+        self.assertTrue(all(l.split()[0] in ("package", "component") and len(l.split()) == 2 for l in lines), lines)
+        self.assertEqual(len(lines), len(set(lines)))
+        self.assertFalse([l for l in lines if "com.google." in l or "gms" in l], "a Google build's name")
+
+    def test_keep_off_list_spares_what_android_needs(self):
+        self.assertFalse([n for n in self.names() if n.split("/")[0] in self.NEVER])
+
+    def test_no_module_is_removed(self):
+        self.assertFalse([p for p in R.LINEAGE_REMOVE_DIRS + R.LINEAGE_REMOVE_FILES if "/apex/" in p])
+
+    def test_removals_are_exact_and_once(self):
+        paths = R.LINEAGE_REMOVE_DIRS + R.LINEAGE_REMOVE_FILES
+        self.assertEqual(len(paths), len(set(paths)))
+        self.assertFalse([p for p in paths if not p.startswith("/system/") or p.count("/") < 3 or "*" in p or ".." in p])
+
+    def test_user_types_overlay_names_only_aosp_profiles(self):
+        """an unknown name or base type in this file stops Android's start (UserTypeFactory)"""
+        import xml.etree.ElementTree as ET
+        root = ET.parse(f"{BASE}/overlays/booxos-lineage-framework/res/xml/config_user_types.xml").getroot()
+        self.assertEqual(root.tag, "user-types")
+        self.assertEqual([(e.tag, dict(e.attrib)) for e in root],
+                         [("profile-type", {"name": f"android.os.usertype.profile.{n}", "enabled": "0"}) for n in ("MANAGED", "PRIVATE")])
+
+    def test_doze_is_on(self):
+        out = subprocess.run([R.AAPT2, "dump", "resources", f"{BASE}/overlays/booxos-lineage-framework/build/BooxOsLineageFrameworkOverlay.apk"],
+                             capture_output=True, text=True).stdout.splitlines()
+        val = lambda n: next(out[i + 1].split()[-1] for i, l in enumerate(out) if l.endswith(n))
+        self.assertEqual((val("bool/config_enableAutoPowerModes"), val("bool/config_enableMultiUserUI"),
+                          val("integer/config_multiuserMaximumUsers")), ("true", "false", "1"))
+
+
 class UpdateChannel(unittest.TestCase):
     """image 1.0.1: the v2 identity, the baked channel, the update keys (plan 1.1, 1.2, 1.5)"""
     FIX = f"{BASE}/apps/updater/core/src/test/resources/release-fixture"

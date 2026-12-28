@@ -36,6 +36,7 @@ class MainActivity : Activity() {
     private var notesOf: HistoryLine? = null
     private var shown = false
     private var lastHeading: String? = null
+    private var lastLines: List<String>? = null
     private val listener: () -> Unit = { if (shown) render() }
     private val back = OnBackInvokedCallback { navigateBack() }
 
@@ -138,7 +139,7 @@ class MainActivity : Activity() {
             offeredName = offered?.name, offeredSize = offered?.size ?: 0, offeredNotes = offered?.notes,
             phase = Work.phase, percent = Work.percent, workingOn = Work.workingOn,
             message = Work.message, checkedAt = updates.checkedAt,
-            feeds = channel?.feeds ?: emptyList(), feed = updates.feed(channel),
+            feeds = channel?.feeds ?: emptyList(), feed = updates.feed(channel), minutesLeft = Work.minutesLeft,
         ))
     }
 
@@ -146,9 +147,11 @@ class MainActivity : Activity() {
         val s = state()
         main.bind(s)
         history.bind(s.history)
-        // the download's percent changes by itself: ask the daemon for that line's box (no flash, no full refresh)
-        if (Work.phase == Phase.DOWNLOADING && lastHeading != null && lastHeading != s.heading) main.heading.post { region.region(main.heading) }
-        lastHeading = s.heading
+        // the percent and the time left change by themselves: ask the daemon for those lines' boxes (no flash, no full refresh)
+        val busy = Work.phase == Phase.DOWNLOADING || Work.phase == Phase.INSTALLING
+        if (busy && lastHeading != null && lastHeading != s.heading) main.heading.post { region.region(main.heading) }
+        if (busy && lastLines != null && lastLines != s.lines) main.lines.post { region.region(main.lines) }
+        lastHeading = s.heading; lastLines = s.lines
         if ((updates.status()?.get("state") as? String) == "confirming") Work.askAgainLater { shown }
     }
 

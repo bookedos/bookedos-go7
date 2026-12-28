@@ -70,7 +70,7 @@ animation. Requires e2fsprogs 1.47+ (Homebrew, /usr/local/opt/e2fsprogs/sbin).
 """
 import hashlib
 import json
-import os, re, shutil, subprocess, sys, tempfile, datetime
+import os, re, shutil, struct, subprocess, sys, tempfile, datetime
 
 BASE = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))   # the repository root
 E2 = "/usr/local/opt/e2fsprogs/sbin"
@@ -106,6 +106,11 @@ BRIDGE_RC = f"{BASE}/tools/epdbridge/epdbridge.rc"
 THEME_SH = f"{BASE}/tools/epdbridge/booxtheme.sh"
 READING_SH = f"{BASE}/tools/epdbridge/booxreading.sh"   # the reading mode's location, Battery Saver and browsers (epdbridge reading_location)
 DISABLED_LIST = f"{BASE}/tools/disabled-2026-11-13.txt"   # applied once on the first boot by booxtheme.sh
+# No-Google build (2026-12-27, the OS review): its own list. The one above names the Google build's packages, of which two
+# exist here, so the parts meant to be off started at every boot and 45 lines failed each time.
+DISABLED_LIST_LINEAGE = f"{BASE}/tools/disabled-lineage.txt"
+STANDBY_XML = f"{BASE}/tools/epdbridge/sysconfig-bookedos-standby.xml"   # no-Google build: Feeds and Reader outside App Standby
+UNAVAILABLE_XML = f"{BASE}/tools/epdbridge/bookedos.unavailable-features.xml"   # no-Google build: printing, work profiles
 SETTINGS_APK = f"{REBAKE}/EpdSettings.apk"   # 0a9db3ac, as installed (was eink-settings-2026-10-09.apk)
 _OLD_SETTINGS_APK = f"{BASE}/apps/epdsettings/dist/eink-settings-2026-10-09.apk"   # 73231261, as installed 2026-10-09 (audit)
 PRIVAPP_XML = f"{BASE}/tools/epdbridge/privapp-permissions-epdsettings.xml"
@@ -143,11 +148,15 @@ BOOKED_APPS = ((READER_APK, "BookedReader"), (NOTES_APK, "BookedNotes"), (KEYBOA
 # 1.1.8 could not be unpacked), and the page waits 90 minutes for an install, not 15; was 1.4.4 001383681725
 # 1.4.6 (2026-12-09): a start that is not well says why: the reason's number in the installer's check code, and the
 # Updates page names it after an update is undone; was 1.4.5 b2fffb37f6c3
-UPDATER_APK = f"{BASE}/apps/updater/dist/bookedupdater-1.4.6.apk"
+# 1.4.7 (2026-12-27): the daily Google step only where Play services is built in, the check waits for a battery that is
+# not low; was 1.4.6 f9d73a6d1b29
+# 1.4.8 (2026-12-27, the owner: "no status at all, time remaining"): the page says how far an install is and about how
+# long is left (the engine leaves progress.json for it); was 1.4.7 74c51a4f4a39
+UPDATER_APK = f"{BASE}/apps/updater/dist/bookedupdater-1.4.8.apk"
 # 1.2.0 was 5da143b8: (system updates, module guard,
 # Settings' Google Play system update row), on the unit since 17.0.10; the 1.0 the June rebake had (d068f88e) is
 # superseded (2026-11-11); the frozen 1.0 in the rebake folder keeps its own pin in PINNED
-UPDATER_PIN = "f9d73a6d1b29"
+UPDATER_PIN = "dacea29125a2"
 UPDATER_SYS = f"{BASE}/apps/updater/system"
 EARLYGUARD = f"{UPDATER_SYS}/earlyguard/bookedos-earlyguard"     # static, built by tools/gsi/build-earlyguard.sh
 BOOXCHARGER_SH = f"{BASE}/tools/epdbridge/booxcharger.sh"            # off-mode charging frame, called by booxboot.rc
@@ -244,11 +253,14 @@ OVERLAYS_LINEAGE = OVERLAYS + [
 # (drawable/popup_background, deep_shortcuts_elevation 0, popup_arrow_vertical_offset 3dp); also carries launcher_scrim_color
 # (white by day, black at night), written 2026-11-13 for the Pixel launcher
 # 2026-12-02: BooxOsLineageJellyOverlay 660d9a263336 (versionCode 2): the Browser's icon is a globe (was Jelly's sparkle, 385fa9cdcfeb).
-LINEAGE_OVERLAY_PINS = {"BooxOsLineageSetupWizardOverlay.apk": "b9b2e50cc394", "BooxOsLineageFrameworkOverlay.apk": "b8527abcb32a",
-                        "BooxOsLineageSystemUiOverlay.apk": "486ca07ddc7b", "BooxOsLineagePlatformOverlay.apk": "e2ace6333161",
-                        "BooxOsSettingsOverlay.apk": "3fb1e911b5d6", "BooxOsLineageJellyOverlay.apk": "660d9a263336",
+# 2026-12-27 (OS review): framework overlay 2 turns on Doze and App Standby and takes out users, work profiles and Private
+# Space; SystemUI's 2 offers no casting, NFC, mobile or profile tiles; Settings' and the launcher's "Wallpaper" open E-Ink
+# Settings > Pictures. Were b8527abcb32a, 486ca07ddc7b, 3fb1e911b5d6, 2ee36c938fa1.
+LINEAGE_OVERLAY_PINS = {"BooxOsLineageSetupWizardOverlay.apk": "b9b2e50cc394", "BooxOsLineageFrameworkOverlay.apk": "d01ea7943fb1",
+                        "BooxOsLineageSystemUiOverlay.apk": "d0be6d8430b5", "BooxOsLineagePlatformOverlay.apk": "e2ace6333161",
+                        "BooxOsSettingsOverlay.apk": "25e9b3f05b99", "BooxOsLineageJellyOverlay.apk": "660d9a263336",
                         "BooxOsLineageDocumentsUiOverlay.apk": "dc6c40b269b3", "BooxOsLineageCellBroadcastOverlay.apk": "5b72145d0612",
-                        "BooxOsLineageLauncherOverlay.apk": "2ee36c938fa1", "BooxOsLineageA11yMenuOverlay.apk": "900d19eaa06c",
+                        "BooxOsLineageLauncherOverlay.apk": "25de89bfe9df", "BooxOsLineageA11yMenuOverlay.apk": "900d19eaa06c",
                         "BooxOsLineagePartsOverlay.apk": "bbb7ce93ef89",
                         "BooxOsLineageSetupWizardWelcome.apk": "c43c7ecf4353", "BooxOsLineageSettingsBackButton.apk": "8562ddfb4d78",
                         "BooxOsLauncherOverlay.apk": "2256b2fff9ca"}   # 2026-12-02: overlay 13, the fresh-install dock: Feeds, Reader, Browser (was ccfc396f1631)
@@ -274,7 +286,8 @@ VIRT_APEX_CP4A_SHA = "2fea355506e63632"
 # patch tool's change plus the dock height (tools/patch-launcher-hotseat.py), the lock screen date and status line
 # (tools/patch-systemui-indication.py) and the real patch date in Settings (tools/patch-settings-securitypatch.py),
 # and are baked whole (CP4A_PIXEL_WHOLE); the keyboard has the number pad with Backspace and Enter beside 0.
-CP4A_INPUTS = f"{BASE}/downloads/gsi/cp4a-inputs-20261114"
+# 2026-12-27: a folder of its own for the OS review's build; the Palma's builds still read cp4a-inputs-20261114 by hash
+CP4A_INPUTS = f"{BASE}/downloads/gsi/cp4a-inputs-20261227"
 # 2026-11-18 (the owner's notes, all four checked on the Go 7): epdbridge 2cda039e95ce (kb_live: a key's press outline goes
 # out while a finger rests on the keys and without waiting for a pause in typing; was 2518ef40b3ca), E-Ink Settings
 # bc0efa91b987 (the E-Ink tile opens the app under the panel; was 99d56b7bb80b), BookedKeyboard ec90a1f1e481 (Key click;
@@ -373,8 +386,12 @@ CP4A_INPUTS = f"{BASE}/downloads/gsi/cp4a-inputs-20261114"
 # 2026-12-15: epdbridge c1fea5f9bd58, EpdSettings ec826fb9438c (0.1.21): our Fast and Auto beside Regal, HD and Speed; on the Quick
 # Panel a tap picks a mode until the app is left, a hold saves it as the app's default; a fresh install starts in Regal
 # (stock_system / stock_other in epd.conf.default). Were 6bfb8b943a5d, 77578215cca6.
-CP4A_INPUT_PINS = {"epdbridge": "c1fea5f9bd58", "EpdSettings.apk": "ec826fb9438c", "BookedKeyboard.apk": "66033a20157d",
-                   "BookedReader.apk": "9004003255e5",   # 2026-11-18: Status Line Options rebuilt (was 4300cc186578).   # 2026-11-17b: the contents show a bookmark on the chapter holding it, Libby and local books (was d5370cc315f7). 2026-11-17: Libby contents list the chapters inside a file (The Curious Incident), chapter numbers told from numbered lists by their markup (was 2a1a57f86316). 2026-11-16: Libby covers fetched after linking, Jump to bookmark from the first look (was bd3e202a75fc). 2026-11-14: Libby footnotes, menu X, Text sheet X, menu paint then clean, shelf return + open end on the dark table, covers deep-cleaned row by row
+# 2026-12-27: EpdSettings f8089f0255f9 (0.1.22): "Wallpaper" on the home screen and in Settings opens Pictures. Was ec826fb9438c.
+# Same day: epdbridge 7884c5dbe2d0 (cleanbuild/epdbridge.new.7884c5db: 523ec0dd4cf2, which was in build 2026122702 only, plus the sound
+# check counting live outputs, not the closed threads in the report's log: found on the Go 7, extreme sleep was never entered): deep idle checked, audio never cut by sleep or turn-off, fewer
+# charger and pen counter reads, location and Bluetooth off on a new install; was c1fea5f9bd58), and Reader 0.1.4.
+CP4A_INPUT_PINS = {"epdbridge": "7884c5dbe2d0", "EpdSettings.apk": "f8089f0255f9", "BookedKeyboard.apk": "66033a20157d",
+                   "BookedReader.apk": "700ee71440b0",   # 0.1.5 (2026-12-28): the theme follows the system until one is chosen; was 0e93ec4c2a9b. 0.1.4 (2026-12-27): the Libby job only while linked, on Wi-Fi; was 9004003255e5. 2026-11-18: Status Line Options rebuilt (was 4300cc186578).   # 2026-11-17b: the contents show a bookmark on the chapter holding it, Libby and local books (was d5370cc315f7). 2026-11-17: Libby contents list the chapters inside a file (The Curious Incident), chapter numbers told from numbered lists by their markup (was 2a1a57f86316). 2026-11-16: Libby covers fetched after linking, Jump to bookmark from the first look (was bd3e202a75fc). 2026-11-14: Libby footnotes, menu X, Text sheet X, menu paint then clean, shelf return + open end on the dark table, covers deep-cleaned row by row
                    "BookedNotes.apk": "459d75fd1129",   # 2026-11-14: dark notes, finished-stroke picture, undo/erase pictures; lasso pen-down fast update, dotted lasso icon
                    "BookedClock.apk": "d030a415f399",   # 2026-11-14: the themed (dock) icon without its box, as are E-Ink Settings, reader and notes
                    "NexusLauncherRelease.apk": "031b76e9544c", "SystemUITitan.apk": "5e7f0c9513ee",
@@ -432,6 +449,35 @@ LINEAGE_REMOVE_DIRS = [
     "/system/product/app/LatinIME",                                              # AOSP keyboard, drew nothing here; BookedKeyboard
     "/system/product/app/ExactCalculator",                                       # AOSP calculator: BookedCalculator replaces it (2026-11-15)
     "/system/app/Stk",                                                           # SIM Toolkit: the Go 7 has no SIM or modem (2026-11-15)
+    # 2026-12-27, the OS review of 1.1.12 (reports/os-review-2026-12-27, the owner approved each)
+    "/system/system_ext/priv-app/Seedvault", "/system/system_ext/app/LocalContactsBackup",   # the backup app; its setup page was already gone
+    "/system/system_ext/priv-app/ThemePicker",                                   # Wallpaper & style: E-Ink Settings > Pictures (WallpaperActivity) answers
+    "/system/priv-app/ONS", "/system/app/CarrierDefaultApp", "/system/app/SimAppDialog",      # SIM only
+    "/system/priv-app/CellBroadcastLegacyApp", "/system/priv-app/CallLogBackup",
+    "/system/product/etc/ambient",                                               # 54 MB song database of the Pixel's Now Playing: nothing reads it
+    "/system/system_ext/usr/share/vim", "/system/system_ext/etc/nano", "/system/product/etc/ssh",
+]
+# Single files, same rule: one missing from the base stops the build. LargeScreenConfigOverlay stays (its letterbox rules);
+# its users and switcher are overruled (SYSTEM_PROPS fw.*). bash and sqlite3 stay.
+LINEAGE_REMOVE_FILES = [
+    "/system/system_ext/etc/default-permissions/default-permissions_com.stevesoltys.seedvault.xml",
+    "/system/system_ext/etc/default-permissions/default-permissions_org.calyxos.backup.contacts.xml",
+    "/system/system_ext/etc/permissions/permissions_com.stevesoltys.seedvault.xml",
+    "/system/system_ext/etc/sysconfig/allowlist_com.stevesoltys.seedvault.xml",
+    "/system/system_ext/etc/permissions/android.software.theme_picker.xml",
+    "/system/product/overlay/Launcher3Overlay.apk",              # its one value sent "Wallpaper" to the removed app
+    # the Pixel Tablet's hub mode, face unlock text, a Pixel label, and defaults that point at the removed camera and gallery
+    "/system/product/overlay/GlanceableHubConfigOverlay.apk", "/system/product/overlay/GlanceableHubSettingsConfigOverlay.apk",
+    "/system/product/overlay/GlanceableHubSettingsConfigOverlay2022.apk", "/system/product/overlay/GlanceableHubSysuiConfigOverlay.apk",
+    "/system/product/overlay/GazeOverlay.apk", "/system/product/overlay/SettingsOverlayGTU8P.apk",
+    "/system/product/overlay/ApertureFrameworksBaseOverlay.apk", "/system/product/overlay/GlimpseFrameworksBaseOverlay.apk",
+    "/system/product/etc/firmware/music_detector.descriptor", "/system/product/etc/firmware/music_detector.sound_model",
+    "/system/product/etc/firmware/music_detector.sound_model_2", "/system/product/etc/firmware/music_detector.sound_model_tflite",
+    # typing tools for a shell over USB
+    "/system/product/bin/scp", "/system/product/bin/sftp", "/system/product/bin/ssh", "/system/product/bin/ssh-keygen",
+    "/system/product/bin/sshd", "/system/product/bin/start-ssh", "/system/product/etc/init/init.openssh.rc",
+    "/system/system_ext/bin/vim", "/system/system_ext/etc/vimrc", "/system/system_ext/bin/nano",
+    "/system/system_ext/bin/htop", "/system/system_ext/bin/rsync",
 ]
 # The 2026-09-27 app trim ("the core apps, the booked apps, chrome, and system apps"): these 21 apps go only
 # with --trim. Never flashed with them gone, so the M3 baseline image keeps them, exactly as the running device has them
@@ -583,7 +629,17 @@ debug.fdsan=warn_once
 persist.sys.fuse.bpf.override=false
 """
 if RELEASE:
-    SYSTEM_PROPS = SYSTEM_PROPS.replace("persist.vendor.usb.config=diag,adb\n", "persist.vendor.usb.config=adb\n")
+    SYSTEM_PROPS = SYSTEM_PROPS.replace("persist.vendor.usb.config=diag,adb\n", "persist.vendor.usb.config=adb\nro.booxos.diag=0\n")
+# No-Google build only (2026-12-27, the OS review; each checked in the image after the build)
+LINEAGE_PROPS = """# one person's device: no user switcher, no second users (win over the base's LargeScreenConfigOverlay)
+fw.max_users=1
+fw.show_multiuserui=0
+"""
+# In the product file: the vendor's own values (true and 1M) are read after /system's and before /product's
+LINEAGE_PRODUCT_PROPS = """# developer logging: the kernel's log is not copied into the system log, and each log buffer holds 256 KB
+ro.logd.kernel=false
+ro.logd.size=256K
+"""
 USB_VENDOR_LINE = "persist.vendor.usb.config=adb" if RELEASE else "persist.vendor.usb.config=diag,adb"
 
 PRODUCT_PROPS = """
@@ -731,15 +787,17 @@ NO_GOOGLE_MARK = "/system/etc/booxos/no-google"
 LINEAGE_TETHER_PATH = "/system/apex/com.android.tethering.capex"
 LINEAGE_VIRT_PATH = "/system/apex/com.android.virt.apex"
 TETHER_CAPEX_LINEAGE = f"{BASE}/downloads/gsi/lineage-m3/modules/com.android.tethering.capex"   # tools/gsi/build-tethering.py
-VIRT_APEX_LINEAGE = f"{BASE}/downloads/gsi/lineage-m3/modules/com.android.virt.apex"            # tools/gsi/build-virt.py   # booxboot.sh then leaves the boot state as it is (no Play spoof)
+# 2026-12-27: rebuilt with its leftover service silenced (build-virt.py step 5); was modules/com.android.virt.apex, 2cd9cb304f97
+VIRT_APEX_LINEAGE = f"{BASE}/downloads/gsi/lineage-m3/modules-20261227/com.android.virt.apex"            # tools/gsi/build-virt.py   # booxboot.sh then leaves the boot state as it is (no Play spoof)
 # 2026-11-14 ("replace ML Kit with open source"): the no-Google build's BookedNotes reads handwriting with
 # PP-OCRv6 medium (Apache-2.0) on ONNX Runtime (MIT), no ML Kit, no libdigitalink.so, nothing downloaded. Same source as
 # CP4A_INPUT_PINS' 459d75fd plus the new recogniser; same signing key. The Google builds keep the ML Kit pin.
 # 2026-11-18: typed words visible on dark notes, Draw with finger (was bookednotes-2026-11-14-open.apk, 018d3a7db8d6)
 # 0.1.1 (2026-11-19): named Notes, About (was bookednotes-2026-11-18-open.apk, 3a0ea7743654)
 # 0.1.2 (2026-11-19): package com.bookedos.inknotes after the rename (0.1.1 was c269b95e3d43)
-NOTES_APK_LINEAGE = f"{BASE}/apps/inknotes/dist/bookednotes-0.1.2-open.apk"
-NOTES_LINEAGE_PIN = "e4ecfb24c52b"
+# 0.1.3 (2026-12-27): ONNX Runtime's usage reporting out, no network permission (0.1.2 was e4ecfb24c52b)
+NOTES_APK_LINEAGE = f"{BASE}/apps/inknotes/dist/bookednotes-0.1.3-open.apk"
+NOTES_LINEAGE_PIN = "8d68a2b2e791"
 # No-Google build, 2026-11-15 (docs/specs/BOOKED-APPS-PLAN.md): BookedClock 1.1.0 (the new layout, Dark theme, R2 timer
 # and stopwatch state) and the two new apps, BookedCalculator (com.bookedos.calculator) and BookedFiles
 # (com.bookedos.files), each checked on the Go 7 before pinning. The Google builds keep their own clock pin.
@@ -768,7 +826,7 @@ LINEAGE_NEW_APPS = [# 1.1.0 (2026-11-18, the owner's notes): no tape; a large an
                     # 0.1.1 (same day): widgets that say what they count (2x1 Unread count), real previews, a widget opens its list; the
                     # first page key after a touch turns the page; site sign-in refetches paywalled text; checked on the Go 7 against
                     # real FreshRSS and Miniflux servers (both directions), the Edition alarm, Save/Subscribe shares. Was cf51b2d718db.
-                    (f"{BASE}/apps/feeds/dist/bookedfeeds-0.1.1.apk", "BookedFeeds", "5d9621499c81"),
+                    (f"{BASE}/apps/feeds/dist/bookedfeeds-0.1.2.apk", "BookedFeeds", "46306f4e67db"),
                     # files 0.1.2 (2026-11-19): opens books in com.bookedos.reader after the package rename (was c83d4801db2a)
                     (f"{BASE}/apps/files/dist/bookedfiles-0.1.4.apk", "BookedFiles", "28a849715c28"),   # 0.1.4 (2026-12-04): APKs open in the system installer. 0.1.3 (2026-12-02): the first page key after a touch turns the list page (was 0.1.2 e68c8fbfcaa8)
                     # 2026-11-17 (his ESP32 ad blocker's app, on this device only, no router, no fingerprint):
@@ -780,8 +838,12 @@ LINEAGE_NEW_APPS = [# 1.1.0 (2026-11-18, the owner's notes): no tape; a large an
                     # search, National Weather Service alerts, ipapi.co only on Find my town. Checked on the Go 7 with a
                     # live ZIP search and forecast.
                     # 1.0.1 (same day): Find my town acts on the tap and says how the town was found; Add a place in the place switcher; ZIP+4; towns round a ZIP; an ink map to tap a town or pin a spot (was 9bbae8778b7b)
-                    (f"{BASE}/apps/weather/dist/bookedweather-1.1.7.apk", "BookedWeather", "1c2047bd40a6")]   # 1.1.7 (2026-12-02): no whole-screen Regal pass after each data refresh; 1.1.6 f68d7be142c3 (2026-12-02): the first page key after a touch turns the page; 1.1.5 9d1c143d32e9 (2026-12-02): tab bar plain paper (booked-ui); 1.1.4 39f342f24ca3: the map draws once per zoom or pan, when its tiles are in; 1.1.3 263d7aba3043: picker previews drawn from the real widgets; 1.1.2 51754d6a6be8: widget corners no longer clipped by the launcher; 1.1.1 748462c1a856: the 1.1.0 redesign (five widgets) plus a server's other addresses when the usual one does not answer; was 1.0.3 728561e341d1
-NOTES_LIBS_LINEAGE = ("libonnxruntime.so", "libonnxruntime4j_jni.so")
+                    (f"{BASE}/apps/weather/dist/bookedweather-1.1.8.apk", "BookedWeather", "b102660cf416")]   # 1.1.8 (2026-12-27): widgets refresh on Wi-Fi only; 1.1.7 1c2047bd40a6: 1.1.7 (2026-12-02): no whole-screen Regal pass after each data refresh; 1.1.6 f68d7be142c3 (2026-12-02): the first page key after a touch turns the page; 1.1.5 9d1c143d32e9 (2026-12-02): tab bar plain paper (booked-ui); 1.1.4 39f342f24ca3: the map draws once per zoom or pan, when its tiles are in; 1.1.3 263d7aba3043: picker previews drawn from the real widgets; 1.1.2 51754d6a6be8: widget corners no longer clipped by the launcher; 1.1.1 748462c1a856: the 1.1.0 redesign (five widgets) plus a server's other addresses when the usual one does not answer; was 1.0.3 728561e341d1
+# 2026-12-27: libonnxruntime.so (36 MB) was in the image twice, in the APK and beside it. The APK's copy is enough: stored,
+# page aligned, and the app's library path ends in its own APK (as WebView's does). The small JNI library stays beside the
+# APK: a system app without a lib/arm64 folder is given no ABI, and then nothing in the APK is found either.
+NOTES_LIBS_LINEAGE = ("libonnxruntime4j_jni.so",)
+NOTES_LIB_IN_APK = "libonnxruntime.so"
 # No-Google build, 2026-11-16 (microG or GApps easier to install):
 # App stores & microG (com.bookedos.appsetup), Settings > Apps. A priv-app (INSTALL_PACKAGES, DELETE_PACKAGES) that
 # downloads microG, Aurora Store and F-Droid from their publishers on the person's tap, checks each against its pinned
@@ -1309,9 +1371,18 @@ def main():
             if _want not in _pick:
                 sys.exit(BAD + f"E-Ink Settings does not answer a gallery pick ({_want} missing from PickPictureActivity): Wallpaper & style would stop at Choose a photo")
         print(OK + "E-Ink Settings answers a gallery pick of pictures (PickPictureActivity)")
+        # Wallpaper & style is not in this image either (2026-12-27): the home screen's and Settings' "Wallpaper" need this
+        _at = _tree.find("com.bookedos.epdsettings.WallpaperActivity")
+        if _at < 0 or "android.intent.action.SET_WALLPAPER" not in _tree[_at:_at + 1800]:
+            sys.exit(BAD + "E-Ink Settings does not answer SET_WALLPAPER (WallpaperActivity): Wallpaper on the home screen would do nothing")
+        print(OK + "E-Ink Settings answers the home screen's Wallpaper (WallpaperActivity)")
     if lineage:
         if hashlib.sha256(open(NOTES_APK_LINEAGE, "rb").read()).hexdigest()[:12] != NOTES_LINEAGE_PIN:
             sys.exit(BAD + f"{NOTES_APK_LINEAGE} does not match its pin {NOTES_LINEAGE_PIN}; rebuild or re-pin deliberately")
+        _m = subprocess.run([AAPT2, "dump", "xmltree", "--file", "AndroidManifest.xml", NOTES_APK_LINEAGE], capture_output=True, text=True).stdout
+        if "com.bookedos.inknotes" not in _m or "Telemetry" in _m or "android.permission.INTERNET" in _m:
+            sys.exit(BAD + "Notes carries usage reporting or asks for the internet (apps/inknotes AndroidManifest.xml takes both out)")
+        print(OK + "Notes has no usage reporting and no internet permission")
         print(OK + "BookedNotes with the open-source recogniser (no ML Kit) matches its pin")
 
     # F. removals first, so the space they free is available for what follows
@@ -1327,6 +1398,10 @@ def main():
         if not c:
             sys.exit(BAD + f"LineageOS removal {d} is not in this image: the list no longer matches the base")
         cmds += c; removed.append(d)
+    for t in (LINEAGE_REMOVE_FILES if lineage else []):
+        if not exists(img, t):
+            sys.exit(BAD + f"LineageOS removal {t} is not in this image: the list no longer matches the base")
+        cmds.append(f"rm {t}"); removed.append(t)
     for t in TELEPHONY_XMLS:
         if exists(img, t):
             cmds.append(f"rm {t}"); removed.append(t)
@@ -1639,7 +1714,14 @@ def main():
         sys.exit(BAD + "/system/build.prop already sets persist.sys.usb.config; review before appending")
     if "ro.adb.secure=" in bp:
         sys.exit(BAD + "/system/build.prop already sets ro.adb.secure; review before appending")
-    bp = bp.rstrip("\n") + "\n" + SYSTEM_PROPS + f"ro.booxos.build=a17-{stamp}\n"
+    if lineage:   # Android's trace recorder off (it only runs for a developer's trace); the base turns it on
+        if bp.count("persist.traced.enable=1\n") != 1:
+            sys.exit(BAD + "/system/build.prop: expected exactly one persist.traced.enable=1 line")
+        for _p in ("fw.max_users=", "fw.show_multiuserui=", "ro.logd.kernel=", "ro.logd.size="):
+            if _p in bp:
+                sys.exit(BAD + f"/system/build.prop already sets {_p}; review before appending")
+        bp = bp.replace("persist.traced.enable=1\n", "persist.traced.enable=0\n")
+    bp = bp.rstrip("\n") + "\n" + SYSTEM_PROPS + (LINEAGE_PROPS if lineage else "") + f"ro.booxos.build=a17-{stamp}\n"
     # The build number in Settings > About (Build.DISPLAY) names the OS (2026-09-27: "ensure it says BookedOS
     # something in the version so they know"). The GSI's own line is replaced, not followed by a second one: init keeps
     # the first value of a ro. property. No other property changes.
@@ -1654,7 +1736,7 @@ def main():
     # E. overrides of vendor values, from the product build.prop (loaded last)
     pbp_local = f"{work}/product-build.prop"
     debugfs(img, f"dump /system/product/etc/build.prop {pbp_local}")
-    pbp = open(pbp_local).read().rstrip("\n") + "\n" + PRODUCT_PROPS
+    pbp = open(pbp_local).read().rstrip("\n") + "\n" + PRODUCT_PROPS + (LINEAGE_PRODUCT_PROPS if lineage else "")
     # The product build.prop is read after /system's and its ro. values win, so on the LineageOS base its own
     # ro.build.display.id (CP2A...) hid the BookedOS build number in About (2026-11-16). Same BookedOS line here.
     pbp, n = re.subn(r"^ro\.build\.display\.id=.*$", f"ro.build.display.id={display}", pbp, flags=re.M)
@@ -1714,9 +1796,19 @@ def main():
     put(img, cmds, READING_SH, "/system/bin/booxreading.sh", "0100755", "u:object_r:shell_exec:s0")
     # packages and Play services components kept off on QPR2 (Wallet, telephony, ads, ...): booxtheme.sh applies the list
     # once per list version on the first boot after a flash (they live in /data, which a flash wipes)
-    put(img, cmds, DISABLED_LIST, "/system/etc/booxos/disabled.txt", "0100644", "u:object_r:system_file:s0", made)
+    put(img, cmds, DISABLED_LIST_LINEAGE if lineage else DISABLED_LIST, "/system/etc/booxos/disabled.txt", "0100644", "u:object_r:system_file:s0", made)
     put(img, cmds, settings_apk, "/system/priv-app/EpdSettings/EpdSettings.apk", "0100644", "u:object_r:system_file:s0", made)
     put(img, cmds, PRIVAPP_XML, "/system/etc/permissions/privapp-permissions-epdsettings.xml", "0100644", "u:object_r:system_file:s0")
+    if lineage:
+        put(img, cmds, UNAVAILABLE_XML, "/system/etc/permissions/bookedos.unavailable-features.xml", "0100644", "u:object_r:system_file:s0")
+        put(img, cmds, STANDBY_XML, "/system/etc/sysconfig/bookedos-standby.xml", "0100644", "u:object_r:system_file:s0")
+        # compiled code made from the unpatched virtualization service (build-virt.py): never used for the changed jar, out
+        _virt = "/system/framework/oat/arm64/apex@com.android.virt@javalib@service-virtualization.jar@classes"
+        for _e in ("odex", "odex.fsv_meta", "vdex", "vdex.fsv_meta"):
+            if not exists(img, f"{_virt}.{_e}"):
+                sys.exit(BAD + f"{_virt}.{_e} is not in this image: the base changed, check the virtualization service again")
+            cmds.append(f'rm "{_virt}.{_e}"')
+        print(OK + "virtualization service: code compiled from the unpatched jar removed")
     put(img, cmds, LIVEWP_XML, "/system/etc/permissions/android.software.live_wallpaper.xml", "0100644", "u:object_r:system_file:s0")
     clock_apk = LINEAGE_CLOCK_APK if lineage else f"{CP4A_INPUTS}/BookedClock.apk" if pixel_ui else CLOCK_APK
     if lineage and hashlib.sha256(open(clock_apk, "rb").read()).hexdigest()[:12] != LINEAGE_CLOCK_PIN:
@@ -1757,6 +1849,14 @@ def main():
         with zipfile.ZipFile(apk) as z:
             for n in z.namelist():
                 if n.startswith("lib/arm64-v8a/") and n.endswith(".so"):
+                    if lineage and name == "BookedNotes" and os.path.basename(n) == NOTES_LIB_IN_APK:
+                        _zi = z.getinfo(n)
+                        with open(apk, "rb") as _f:
+                            _f.seek(_zi.header_offset + 26); _nl, _el = struct.unpack("<HH", _f.read(4))
+                        if _zi.compress_type != 0 or (_zi.header_offset + 30 + _nl + _el) % 4096:
+                            sys.exit(BAD + f"{apk}: {n} is not stored and page aligned; Android cannot load it from the APK")
+                        print(OK + f"BookedNotes: {NOTES_LIB_IN_APK} loads from the APK, no second copy")
+                        continue
                     local = f"{work}/{name}-{os.path.basename(n)}"
                     open(local, "wb").write(z.read(n))
                     put(img, cmds, local, f"/system/product/app/{name}/lib/arm64/{os.path.basename(n)}", "0100644", "u:object_r:system_file:s0", made)
@@ -1884,6 +1984,9 @@ def main():
               ("/system/product/app/BookedKeyboard/BookedKeyboard.apk", "system_file", "0644"),
               ] + [(p, "system_file", "0644") for p in ui_paths] + \
              [(f"/system/system_ext/overlay/{apk}", "system_file", "0644") for _d, apk, _p in overlays]
+    if lineage:
+        checks.append(("/system/etc/permissions/bookedos.unavailable-features.xml", "system_file", "0644"))
+        checks.append(("/system/etc/sysconfig/bookedos-standby.xml", "system_file", "0644"))
     if not lineage:   # Chrome ships only on the Google bases (2026-09-27); the no-Google build has none
         checks.append(("/system/product/app/Chrome/Chrome.apk.gz", "system_file", "0644"))
     # BookedNotes' native libraries: ML Kit's engine on the Google builds, ONNX Runtime on the no-Google build
@@ -1955,6 +2058,8 @@ def main():
     print((OK if _gf else BAD) + "boot guard before apexd-bootstrap (init.rc), bootstrap failure restarts (apexd.rc), watchdog started there too, neither in bookedos-updater.rc")
     ok &= _gf
     if lineage:
+        _got = not exists(img, f"/system/product/app/BookedNotes/lib/arm64/{NOTES_LIB_IN_APK}")
+        print((OK if _got else BAD) + f"BookedNotes: one {NOTES_LIB_IN_APK}, in the APK"); ok &= _got
         _got = not exists(img, "/system/product/app/BookedNotes/lib/arm64/libdigitalink.so")
         print((OK if _got else BAD) + "no-Google build: no ML Kit engine in BookedNotes"); ok &= _got
     for _gone in REMOVE_DIRS:
@@ -2070,8 +2175,19 @@ def main():
         _ok = b"ro.bookedos.security_patch" in _zf.ZipFile(_l).read("classes2.dex")
         print((OK if _ok else BAD) + "SettingsGoogle.apk: reads the image's own patch date (ro.bookedos.security_patch)"); ok &= _ok
     _dl = debugfs(img, "cat /system/etc/booxos/disabled.txt")
-    _ok = _dl.strip() == open(DISABLED_LIST).read().strip()
-    print((OK if _ok else BAD) + f"first-boot disable list: {len(_dl.splitlines())} lines, as tools/{os.path.basename(DISABLED_LIST)}"); ok &= _ok
+    _dwant = DISABLED_LIST_LINEAGE if lineage else DISABLED_LIST
+    _ok = _dl.strip() == open(_dwant).read().strip()
+    print((OK if _ok else BAD) + f"first-boot disable list: {len(_dl.splitlines())} lines, as tools/{os.path.basename(_dwant)}"); ok &= _ok
+    if lineage:
+        for _l in [l for l in LINEAGE_PROPS.splitlines() if l and not l.startswith("#")] + ["persist.traced.enable=0"]:
+            _ok = bp_check.count("\n" + _l + "\n") == 1 and bp_check.count("\n" + _l.split("=")[0] + "=") == 1
+            print((OK if _ok else BAD) + f"build.prop: {_l}, once"); ok &= _ok
+        _pp = "\n" + debugfs(img, "cat /system/product/etc/build.prop") + "\n"
+        for _l in [l for l in LINEAGE_PRODUCT_PROPS.splitlines() if l and not l.startswith("#")]:
+            _ok = _pp.count("\n" + _l + "\n") == 1 and _pp.count("\n" + _l.split("=")[0] + "=") == 1
+            print((OK if _ok else BAD) + f"product build.prop: {_l}, once"); ok &= _ok
+        _ok = "service-virtualization" not in debugfs(img, "ls -p /system/framework/oat/arm64")
+        print((OK if _ok else BAD) + "virtualization service: no compiled code beside the patched jar"); ok &= _ok
     if RELEASE:
         _st = debugfs(img, "stat /system/product/etc/security/adb_keys")
         _none = "File not found" in _st or "not found" in _st.lower() or "Inode:" not in _st

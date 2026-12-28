@@ -18,8 +18,8 @@ android {
         applicationId = "com.bookedos.inknotes"
         minSdk = 30
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.1.2"
+        versionCode = 4
+        versionName = "0.1.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // The recognition engine ships four ABIs and this device is one of them. Carrying the
         // other three costs about 14 MB of APK for code that can never run here.
@@ -98,11 +98,9 @@ dependencies {
     implementation(libs.material)
     implementation(libs.coroutines.android)
 
-    // Handwriting recognition. This is the ONE proprietary dependency in the app (ML Kit Terms of
-    // Service, not Apache), and it is the only thing here that talks to the network at all: a
-    // one-time ~26 MB model download from dl.google.com. Recognition itself is a JNI call into a
-    // 6.6 MB engine inside this APK and never leaves the device. It does NOT need Play Services.
-    // See docs/RECOGNITION.md for what it reports back to Google and how to turn the feature off.
+    // Handwriting recognition: ONNX Runtime (MIT), a JNI call into an engine inside this APK that reads the model
+    // in assets/hwr. Its Android build brings usage reporting to Microsoft with it, on by default: the manifest
+    // takes out what starts it and every network permission, and App switches it off.
     implementation(libs.onnxruntime.android)
 
     testImplementation(libs.junit)

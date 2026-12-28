@@ -1,10 +1,10 @@
-# BookedOS 1.0.1 installer for the Boox Go 7
+# BookedOS installer for the Boox Go 7
 
 One folder that backs up your whole Go 7, puts a backup back, heals the stock firmware's privacy,
-or installs BookedOS 1.0.1 (Android 17). It runs on macOS, Windows and Linux, from wherever this
+or installs BookedOS (Android 17). It runs on macOS, Windows and Linux, from wherever this
 folder is.
 
-## What BookedOS 1.0.1 is
+## What BookedOS is
 
 Android 17 for the Go 7, built on LineageOS, with no Google apps or services in it, tuned for
 the e-paper screen: its own display engine (refresh modes, fast pen, typing), and its own apps:
@@ -23,7 +23,7 @@ The system is stored twice on the device (a spare copy), so a failed update can 
   mode by itself. An EDL cable (a USB-C cable with a small button or switch) is only needed when
   the device does not start or USB debugging cannot be turned on.
 - Free space on the computer:
-  - whole-tablet backup: 4 GB for a nearly empty device, up to about 55 GB for a full one;
+  - whole-device backup: 4 GB for a nearly empty device, up to about 55 GB for a full one;
   - system-only backup: about 10 GB;
   - backup with your personal data: 10 GB plus what your data takes, compressed (the installer
     keeps an eye on the space as it goes and stops cleanly if it runs short);
@@ -64,7 +64,7 @@ shows the menu.
    (skipped when a checked backup of this device is already here), the backup checked, then Upgrade below,
    unattended.
 1. **Back up the device.** Three kinds, none of which changes anything on the device:
-   - **The whole tablet, byte for byte** (the safest): every byte of its storage, the system,
+   - **The whole device, byte for byte** (the safest): every byte of its storage, the system,
      the firmware, its factory calibration and your personal data. About 15 minutes for a nearly
      empty device, about an hour for a full one; it takes 4 GB on the computer for a nearly empty device, up to about 55 GB for a
      full one. A dropped
@@ -75,7 +75,7 @@ shows the menu.
    every piece copied must match it (where it cannot, every piece is read twice and both reads
    must agree). Pieces the checksum shows to be empty are not copied over the cable. The stored
    copy is checked once more before the backup is called complete.
-2. **Restore a backup.** Puts a backup back onto the device it was taken from: a whole-tablet
+2. **Restore a backup.** Puts a backup back onto the device it was taken from: a whole-device
    backup brings back every byte, the device exactly as it was. It checks every file of the
    backup first, compares the device with the backup, writes only what differs, and checks
    each write. Type `RESTORE` when asked. If any part cannot be read to compare, nothing is
@@ -85,8 +85,9 @@ shows the menu.
    brings the system back. The device is restarted only when it is safe to start.
 3. **Heal the stock firmware.** Over USB debugging, removes the Onyx cloud, store, updater and
    telemetry apps for your user and points time sync, connectivity checks and DNS at neutral
-   services, then checks that it all took. Nothing is wiped. Undo is on the same screen.
-4. **Upgrade to BookedOS.** Writes BookedOS 1.0.1 over the system, turns verified boot off for it,
+   services, then checks that it all took. The keyboard in use stays, also when it is Onyx's own. Nothing is
+   wiped. Undo is on the same screen.
+4. **Upgrade to BookedOS.** Writes BookedOS over the system, turns verified boot off for it,
    gives it fresh metadata and wipes the personal data, checking every step. Before anything
    is written it checks: the BookedOS image is intact; there is a checked backup of this
    device's stock firmware (it offers to take one); the bootloader is unlocked; and the device
@@ -98,8 +99,11 @@ Two more choices:
 - **Unlock the bootloader (advanced, erases the tablet).** Only for a Go 7 that is locked and refuses the
   ordinary unlock command. It backs up the whole device, writes a modified bootloader made by someone else for
   another Boox model (fetched only after asking, used only if its checksum matches), unlocks over
-  fastboot and erases all personal data. It has not been tested on a locked Go 7, only on simulated ones: it can
-  leave a device that does not start, and you do it at your own risk.
+  fastboot and erases all personal data. Two switches must be on first: USB debug mode, and OEM unlocking. The
+  installer opens the page with the OEM unlocking switch on the device and waits; while the switch is off it backs up
+  and writes nothing, because the bootloader would refuse. If the computer does not see the device in fastboot mode,
+  it asks you to try another port, cable or a USB 2 hub, and looks again. No locked Go 7 has been unlocked with this installer yet:
+  it can leave a device that does not start, and you do it at your own risk.
 - **Send a note to BookedOS.** A bug, a question, anything. It sends only what you type and the installer's
   version. Leave a GitHub or Reddit username or an email address if you want an answer.
 
@@ -155,7 +159,7 @@ only onto the device it was taken from: the personal data is encrypted by the de
 - `Start on Mac.command`, `Start on Windows.bat`, `start-on-linux.sh`: the starters for macOS, Windows, Linux.
 - `backups/`, `logs/`: your backups and the installer's logs.
 - `installer-files/`: everything below.
-- `bookedos.py`: the installer. `wholedisk.py`: the whole-tablet backup and restore it uses
+- `bookedos.py`: the installer. `wholedisk.py`: the whole-device backup and restore it uses
   (it also runs on its own: `python3 wholedisk.py backup <folder>`, `restore <folder>`).
 - At start the installer looks for a newer version of itself at ota.bookedos.dev. When one is out for this
   same kit, it fetches the new installer code, checks every file against a note signed with BookedOS's pinned
@@ -164,7 +168,7 @@ only onto the device it was taken from: the personal data is encrypted by the de
 - The device loader the EDL tool needs is not in the folder: on first start the installer fetches it (asking
   first) from B. Kerler's public loader collection at a fixed commit, keeps it in `.tools/` only if its SHA-256
   matches, or uses a copy with that SHA-256 put in this folder.
-- `payload/bookedos-image/`: BookedOS 1.0.1, compressed, with its manifest (hashes, and the
+- `payload/bookedos-image/`: BookedOS, compressed, with its manifest (hashes, and the
   firmware and slot it needs). LineageOS (lineageos.org) is free software under the Apache 2.0
   licence and others; the notices travel inside the system (Settings > About > Legal).
 - `payload/runtime/`: the EDL tool by B. Kerler (github.com/bkerler/edl, GPL-3.0, unmodified),

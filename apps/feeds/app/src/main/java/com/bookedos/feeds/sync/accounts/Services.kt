@@ -12,6 +12,7 @@ import com.bookedos.feeds.core.sync.Web
 import com.bookedos.feeds.data.AccountStore
 import com.bookedos.feeds.data.Db
 import com.bookedos.feeds.sync.Accounts
+import com.bookedos.feeds.sync.Background
 
 /**
  * A sync service as Settings shows it, with the sign-in its API needs. What the person types is kept in the app's
@@ -54,6 +55,7 @@ sealed class Service(
         if (!isSignedIn(ctx)) return
         val v: (String) -> String = { value(ctx, it) }
         AccountStore(Db.get(ctx).writableDatabase).ensureAccount(kind, title, server(v), v("user"), System.currentTimeMillis())
+        Background.follow(ctx)
         Accounts.afterSave(ctx)
     }
 
@@ -64,6 +66,7 @@ sealed class Service(
         e.commit()
         val accounts = AccountStore(Db.get(ctx).writableDatabase)
         accounts.account(kind)?.let { accounts.deleteAccount(it.id) }
+        Background.follow(ctx)
     }
 
     /** Feedbin (feedbin.com): the account's email and password. */

@@ -8,6 +8,7 @@ import com.bookedos.feeds.MainActivity
 import com.bookedos.feeds.core.FoundFeed
 import com.bookedos.feeds.core.discover.Discovery
 import com.bookedos.feeds.core.feed.FeedParser
+import com.bookedos.feeds.sync.Background
 import com.bookedos.feeds.sync.Net
 import com.bookedos.feeds.sync.RefreshState
 import com.bookedos.ui.HeaderView
@@ -94,6 +95,7 @@ class AddScreen(host: MainActivity, private val start: String = "") : Screen(hos
         fun add(folder: Long?) {
             host.sheets.close()
             host.store.addFeed(f.url, f.title, folderId = folder, now = System.currentTimeMillis())
+            Background.follow(host)
             RefreshState.now(host, all = false)
             status.text = "Added. Its articles arrive with the next update, which has started."
         }
