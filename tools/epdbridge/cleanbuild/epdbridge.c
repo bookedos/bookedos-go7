@@ -854,6 +854,10 @@ static double switch_quiet_until = 0;
    and dropped its writing rectangle mid-session (2026-09-20, 5 s after the app came up). A poll
    older than the latest feed event is stale by definition and is discarded. */
 static double fg_event_at = 0, poll_fg_t0 = 0;
+/* fg_check (2026-12-31): Android can start the home app behind the app in front and pause it 16 ms later (seen as setup ended);
+   its window event came last, so the browser was drawn with the home screen's contrast until the display went off. A home app
+   that comes within 5 s of another app is checked against Android's window list once, 1.5 s later. */
+static _Atomic double fg_check_at = 0; static _Atomic int fg_check_done = 0;
 static double scr_event_at = 0, poll_scr_t0 = 0;   /* the feed's last SCREEN_ON/OFF, and when the display poll's dumpsys started */
 static int clean_on_switch = 1;   /* 2026-09-15: default 2 -> 1 so a fresh /data (no epd.conf yet) matches the app's own default; 2 flashed on every window change */   /* config clean_on_switch: 1 = full redraw of the two-tone box when another window comes to the front, 2 = full redraw of whatever the new window drew, ghost or not (Onyx "auto full refresh when switching pages", its default), 0 = off */
 static double suw_clean_until = 0;   /* setup's page clean: the first light clean before this time is the deep one, whatever the tiers measure */
@@ -5644,6 +5648,7 @@ static void handle_event(const char *line) {
             if (fg_pkg[0] && strcmp(pkg, fg_pkg) != 0 && !in_keyguard && (clean_on_switch == 2 || (clean_on_switch == 1 && a2_ghost))) want_clean = 1;
             if (!strcmp(fg_pkg, "com.bookedos.epdsettings") && strcmp(pkg, fg_pkg) != 0 && !(cfg_wake_clean && screen_off)) late_full_at = now() + 1.0;   /* leaving our page: the status and nav bars slide back in over ~0.65 s after the app's first paint */
             if (strcmp(fg_pkg, "com.bookedos.epdsettings") && !strcmp(pkg, "com.bookedos.epdsettings")) switch_full_next = 1;   /* arriving on one of our pages: its first settled paint clears whatever was on the glass */
+            fg_check_at = home_launcher(pkg) && fg_pkg[0] && !home_launcher(fg_pkg) && fg_event_at > 0 && now() - fg_event_at < 5.0 ? now() + 1.5 : 0;
             snprintf(fg_pkg, sizeof fg_pkg, "%s", pkg); fg_mode = m; owned_apply(); apply_mode(m); eng_on_fg(now(), pkg); switch_quiet_until = now() + switch_quiet_ms / 1000.0;
             fg_event_at = now();
             fprintf(stderr, "epdbridge: foreground %s -> %s (event)\n", pkg, mode_names[m]); light_fg_at = now(); type_down_low = 0; type_prev_at = 0; type_owed = 0; type_plain_du = 0; kb_owed = 0; td_owed = 0;   /* a new app: not typing; the old field's cleanup, keys' band and deferred page are moot (the switch has its own clean; a late keys' DU drew a second full clean, 2026-10-26) */ if (dark_early_ok() || light_early_ok()) dark_early_until = now() + 0.9;
@@ -6605,11 +6610,12 @@ static void *state_poller(void *a) {
            pull-down late). The service now heartbeats every 45 s, so the feed only goes quiet for
            two minutes when the service is really gone: poll only then, and at most every 30 s. */
         int shell_ok = !feed || (tp - events_seen >= 120.0 && tp - poll_last_shell >= 30.0);
+        double fc = fg_check_at; int check = fc > 0 && tp >= fc; if (check) fg_check_at = 0;
         char b[512] = {0}, b2[512] = {0};
         /* One window dump, three answers: the focus, the keyguard, and the display rotation. The
            dump is written once and grepped twice, since a single grep -m3 could stop on three
            rotation lines before ever reaching the focus. Lines are assigned by content, not order. */
-        FILE *f = shell_ok ? popen("/system/bin/timeout 6 /system/bin/dumpsys window > /data/local/tmp/.win 2>/dev/null; /system/bin/grep -m2 -E \"mCurrentFocus|isKeyguardShowing=\" /data/local/tmp/.win; /system/bin/grep -m1 -o \"mRotation=ROTATION_[0-9]*\" /data/local/tmp/.win", "r") : NULL;
+        FILE *f = shell_ok || check ? popen("/system/bin/timeout 6 /system/bin/dumpsys window > /data/local/tmp/.win 2>/dev/null; /system/bin/grep -m2 -E \"mCurrentFocus|isKeyguardShowing=\" /data/local/tmp/.win; /system/bin/grep -m1 -o \"mRotation=ROTATION_[0-9]*\" /data/local/tmp/.win", "r") : NULL;
         if (f) {
             char ln[512]; int rot = -1; b[0] = 0; b2[0] = 0;
             while (fgets(ln, sizeof ln, f)) {
@@ -6621,6 +6627,7 @@ static void *state_poller(void *a) {
             pthread_mutex_lock(&poll_m);
             memcpy(poll_fg0, b, sizeof b); memcpy(poll_fg1, b2, sizeof b2); poll_fg_fresh = 1; poll_fg_t0 = tp; if (rot >= 0) poll_rot = rot;
             pthread_mutex_unlock(&poll_m);
+            if (check) fg_check_done = 1;
         }
         char c[32] = {0}; double ts0 = now();
         int scr_want = __atomic_exchange_n(&poll_scr_want, 0, __ATOMIC_ACQ_REL);
@@ -12746,6 +12753,7 @@ int main(int argc, char **argv) {
         /* conf_quick (2026-11-04: per-app light "works, but very slowly"): the settings app's file is looked at every
            0.1 s, not only with the 3.2 s jobs, so a slider and the light it moves follow the finger. One stat; a reload only
            when the file changed (the full pass below keeps the override and the fallback files). */
+        if (fg_check_done) { fg_check_done = 0; foreground_tick(); }
         if (TICK_DUE(8, 0)) { conf_pending_tick(); sc_owed_tick(t); }
         if (busy_until < stock_gate_floor) busy_until = stock_gate_floor;   /* a caller that set a shorter gate after a promoted tap clean (R14.1) */
         if (stock_union_due > 0 && t >= stock_union_due && !dirty && !t_down && !pen_down && !STROKING && !writing_now && t >= busy_until && !driver_busy(t) && !screen_off && !sleeping
