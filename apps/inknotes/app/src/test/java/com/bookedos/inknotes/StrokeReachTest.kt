@@ -50,7 +50,7 @@ class StrokeReachTest {
         assertFalse("no page file: nothing was written, paper is its picture", thumbnailIsStale(page, thumb))
         page.writeText("ink")
         assertTrue("a page and no picture", thumbnailIsStale(page, thumb))
-        thumb.writeText("picture"); thumb.setLastModified(page.lastModified() + 2_000)
+        java.io.FileOutputStream(thumb).use { android.graphics.Bitmap.createBitmap(8, 8, android.graphics.Bitmap.Config.ARGB_8888).compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }; thumb.setLastModified(page.lastModified() + 2_000)
         assertFalse("the picture was made after the page was last written", thumbnailIsStale(page, thumb))
         page.setLastModified(thumb.lastModified() + 2_000)
         assertTrue("the page was written after the picture", thumbnailIsStale(page, thumb))

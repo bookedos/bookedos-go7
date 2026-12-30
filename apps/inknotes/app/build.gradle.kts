@@ -18,8 +18,8 @@ android {
         applicationId = "com.bookedos.inknotes"
         minSdk = 30
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.1.3"
+        versionCode = 5
+        versionName = "0.1.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // The recognition engine ships four ABIs and this device is one of them. Carrying the
         // other three costs about 14 MB of APK for code that can never run here.

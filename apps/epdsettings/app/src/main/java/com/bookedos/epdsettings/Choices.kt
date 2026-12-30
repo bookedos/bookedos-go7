@@ -125,3 +125,9 @@ object Units {
 /** The apps with settings of their own, of any kind. */
 fun Config.ownScopes(): Set<String> = (stockApps.keys.toList() + apps.map { it.pkg } + enhRules.map { it.pkg } + btnRules.map { it.scope } + scrollApps.keys + adaptiveApps.keys + lightApps.keys + dragSettleApps)
     .filter { it != "*" && it != "NotificationShade" }.toSet()
+
+/** The one stock mode of every app without its own, or null while system apps and other apps have different ones. */
+fun Config.stockForAll(): StockMode? = stockOther.takeIf { it == stockSystem }
+/** [m] for every app without its own. The home app's own rule goes: the Quick Panel used to write it over the home screen. */
+fun Config.withStockForAll(m: StockMode, home: String?): Config =
+    copy(stockSystem = m, stockOther = m, stockApps = if (home == null) stockApps else stockApps - home)

@@ -59,7 +59,7 @@ if __name__ == "__main__":
     # wholedisk.py imports this module as "bookedos": one module, so its errors are this file's errors
     sys.modules.setdefault("bookedos", sys.modules[__name__])
 
-VERSION = "3.24"
+VERSION = "3.25"
 HERE = Path(__file__).resolve().parent
 # The kit a person downloads shows only the starters, README.md, backups and logs at its top; this file, the tests and
 # the payload sit in its installer-files folder. What the person keeps (backups, logs, the fetched loader, resume
@@ -1430,6 +1430,7 @@ class Edl:
         self.unit = None               # the storage maker:serial this operation confirmed (rule A); every command checks it
         self.entries = 0               # EDL connections made (a resumed backup is re-checked against the live device)
         self.android_gone = False      # a look found no Android device since before_switch last asked (the cable was out)
+        self.held_for = ""             # what a tablet kept in Android is waited for, when it is not the switch any more
         self.before_switch = None      # Unlock's look at a tablet before it is sent to EDL mode: False keeps it in Android
         self.left_edl = False          # after an unconfirmed reset: the device is no longer in flashing mode
 
@@ -1651,7 +1652,10 @@ class Edl:
             if not seen.get("adb") and not seen.get("error"):
                 self.android_gone = True
             if not seen.get("edl") and not seen.get("dump") and seen.get("adb") and adb_state != "sent" and not mixed and switch:
+                asked_at = time.time()
                 state = self.adb_to_edl()
+                if state == "held" and time.time() - asked_at > 30:
+                    t0 += time.time() - asked_at      # the owner was busy in there (a driver, another cable): not waiting time
                 if state == "sent":
                     sent_at = time.time()
                 elif state == "held":
@@ -1669,7 +1673,7 @@ class Edl:
                 adb_state = state
             # the cable is the way in when Android does not start or USB debugging is off
             quiet_since = max(sent_at or t0, held_at)
-            if not cable_shown and not seen.get("edl") and time.time() - quiet_since > cable_after:
+            if not cable_shown and not seen.get("edl") and time.time() - quiet_since > cable_after + (180 if self.held_for else 0):
                 ui.say(CABLE_STEPS)
                 cable_shown = True
             if seen.get("error") == "timeout":    # one slow answer from the bus: ask again
@@ -1728,7 +1732,7 @@ class Edl:
                         cable_shown = True
                     last = "dump"
             elif last != "none":
-                ui.info(("waiting for the switch on the device ..." if adb_state == "held" else "waiting for the device ...")
+                ui.info(((self.held_for or "waiting for the switch on the device ...") if adb_state == "held" else "waiting for the device ...")
                         + "  (Ctrl+C to go back)")
                 last = "none"
             time.sleep(1)
@@ -3784,6 +3788,51 @@ def offer_log(ui, env, job: str, image_dir: Path, since: float):
     sendlog.offer(ui, job, image, VERSION, since)
 
 
+AFTER_UNLOCK = (
+    "  The bootloader is unlocked. Before BookedOS goes on the tablet:",
+    "",
+    "     1. Let the tablet start. If the unlock erased it, go through its first setup.",
+    "     2. Turn USB debug mode on if it is off: Apps, the menu with three lines, App Management.",
+    "     3. Leave the cable in and allow this computer when the tablet asks.",
+    "",
+)
+
+
+def install_job(ui, env, edl, image_dir, backups_root, tool):
+    """Menu "Install BookedOS". A locked tablet is offered the unlock right here, and the install goes on after it: until
+    3.25 its owner was only told to look for another menu item (a user's Go 7, 2026-12-29). The unlock itself is the menu's,
+    whole: its own text, the typed UNLOCK, the switch the owner turns on. Once it is done, what Android says about the lock
+    is not asked again (a modified bootloader starts it): devinfo, read in EDL mode, decides, and there is no second offer."""
+    import anyfw
+    pub, maint = profile_keys()
+    look = True
+    while True:
+        job = anyfw.Install(env, ui, edl, image_dir, backups_root, pub, SITE, LOADER_SHA, USB_VID, PID_EDL, tool, maintainer_keys=maint)
+        job.look_lock = look
+        result = job.run()
+        if result or not job.locked or not look or env.dry_run:
+            return result
+        if not ui.yes("Read about the unlock and start it from here? (nothing happens before you type UNLOCK)", default="n") or ui.eof:
+            # what Android says can be wrong on a tablet that was unlocked with a modified bootloader: the way past it
+            if not (job.locked_by_android and not ui.eof
+                    and ui.yes("Was this tablet unlocked before? Then the installer reads the lock itself, in EDL mode", default="n")):
+                return result
+            ui.trouble.clear()
+            look = False
+            continue
+        ui.trouble.clear()                   # the lock is being dealt with; the unlock tells its own trouble
+        unlock = anyfw.Unlock(env, ui, edl, image_dir, backups_root, SITE, LOADER_SHA, USB_VID, PID_EDL, tool, keys=pub,
+                              maintainer_keys=maint)
+        unlock.run()
+        if not unlock.ready_to_install:
+            return ""
+        for line in AFTER_UNLOCK:
+            ui.say(line)
+        if not ui.yes("Go on with the install? Answer y when those three are done (n = later, from the menu)", default="y") or ui.eof:
+            return "unlocked"
+        look = False
+
+
 def menu(ui, env, edl, backups_root, image_dir, heal_runner=None) -> int:
     any_layout = (json.loads((image_dir / "manifest.json").read_text()).get("layout") == "any"
                   if (image_dir / "manifest.json").is_file() else False)
@@ -3823,10 +3872,8 @@ def menu(ui, env, edl, backups_root, image_dir, heal_runner=None) -> int:
                 import anyfw
                 tool = f"BookedOS installer {VERSION}"
                 if i == 0:
-                    pub, maint = profile_keys()
                     with KeepAwake():
-                        result = anyfw.Install(env, ui, edl, image_dir, backups_root, pub, SITE, LOADER_SHA, USB_VID, PID_EDL, tool,
-                                      maintainer_keys=maint).run()
+                        result = install_job(ui, env, edl, image_dir, backups_root, tool)
                 else:
                     with KeepAwake():
                         result = anyfw.BackupJob(env, ui, edl, backups_root, SITE, LOADER_SHA, USB_VID, PID_EDL, tool).run()

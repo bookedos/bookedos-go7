@@ -101,6 +101,71 @@ class ReadingTest {
         while (!cond()) { if (System.currentTimeMillis() > end) throw AssertionError("timed out waiting for $what"); idle(); Thread.sleep(5) }
     }
 
+    // ------------------------------------------------------------------ the names index, only when asked for (2026-12-28)
+
+    private fun saysReading(a: ReaderActivity) = views(a).any { it is TextView && it.text.toString() == "Reading the book…" }
+
+    @Test fun anOpenAndAFontChangeReadNoBookForTheNamesIndex() {
+        val fake = FakeBook(); val a = Reading.open(ctx, Reading.addBook(ctx), fake)
+        assertEquals(0, a.indexBuilds)
+        menu(a, "Text"); click(sheet(a), "Sans"); Reading.settle(a); closeSheet(a); Reading.settle(a)
+        assertEquals("a new font builds none either", 0, a.indexBuilds)
+        val read = fake.texts.values.sumOf { it.get() }
+        menu(a, "Text"); click(sheet(a), "Serif"); Reading.settle(a); closeSheet(a); Reading.settle(a)
+        assertTrue("the whole book is not read again for a font", fake.texts.values.sumOf { it.get() } - read < fake.pageCount)
+    }
+
+    @Test fun peopleAndPlacesOpensByItselfOnceTheBookIsReadAndIsKept() {
+        val a = Reading.open(ctx, Reading.addBook(ctx), FakeBook())
+        menu(a, "More"); click(sheet(a), "People and places")
+        assertTrue(saysReading(a))
+        Reading.settle(a)
+        assertFalse("the list took the note's place", saysReading(a)); sheet(a)
+        assertEquals(1, a.indexBuilds)
+        closeSheet(a); menu(a, "More"); click(sheet(a), "People and places")
+        assertFalse("kept: no wait the second time", saysReading(a))
+        assertEquals(1, a.indexBuilds)
+        closeSheet(a); menu(a, "Text"); click(sheet(a), "Sans"); Reading.settle(a); closeSheet(a)
+        menu(a, "More"); click(sheet(a), "People and places"); Reading.settle(a)
+        assertEquals("another layout's pages: built again when asked for", 2, a.indexBuilds)
+        assertFalse(saysReading(a))
+    }
+
+    /** Asks as the dialog's Ask button does. */
+    private fun ask(a: ReaderActivity, q: String) = ReaderActivity::class.java.getDeclaredMethod("answer", String::class.java).also { it.isAccessible = true }.invoke(a, q)
+    /** Lays the book out again, in a larger type or ([font] null) as it is. */
+    private fun relayout(a: ReaderActivity, font: Float?) {
+        val typo = ReaderActivity::class.java.getDeclaredField("typo").also { it.isAccessible = true }
+        if (font != null) typo.set(a, (typo.get(a) as Typography).copy(fontSize = font))
+        ReaderActivity::class.java.declaredMethods.first { it.name == "relayout" && it.parameterCount == 3 }.also { it.isAccessible = true }.invoke(a, false, true, true)
+    }
+
+    @Test fun aQuestionWaitsForTheBookAndIsAnsweredByItself() {
+        val a = Reading.open(ctx, Reading.addBook(ctx), FakeBook())
+        ask(a, "a0005"); assertTrue(saysReading(a)); Reading.settle(a)
+        assertFalse(saysReading(a)); sheet(a); assertEquals(1, a.indexBuilds)
+    }
+
+    @Test fun aLayoutThatLandsDuringTheWaitDoesNotLoseIt() {
+        for (font in listOf(20f, null)) for (open in listOf<(ReaderActivity) -> Unit>({ ask(it, "a0005") }, { menu(it, "More"); click(sheet(it), "People and places") })) {
+            val fake = FakeBook(); val a = Reading.open(ctx, Reading.addBook(ctx), fake)
+            val held = CountDownLatch(1); fake.textGate = held
+            open(a); assertTrue(saysReading(a)); idle()
+            relayout(a, font); idle(); assertTrue(saysReading(a))
+            fake.textGate = null; held.countDown(); Reading.settle(a)
+            assertFalse("answered after the layout (type $font)", saysReading(a)); sheet(a)
+        }
+    }
+
+    @Test fun leavingPeopleAndPlacesWhileTheBookIsReadOpensNothingLater() {
+        for (leave in listOf<(ReaderActivity) -> Unit>({ closeSheet(it) }, { it.onBackPressed() }, { sheet(it).performClick() })) {
+            val a = Reading.open(ctx, Reading.addBook(ctx), FakeBook())
+            menu(a, "More"); click(sheet(a), "People and places"); assertTrue(saysReading(a))
+            leave(a); Reading.settle(a)
+            assertTrue("no sheet comes up by itself", views(a).none { it is Design.Sheet })
+        }
+    }
+
     // ------------------------------------------------------------------ reading-0
 
     /**

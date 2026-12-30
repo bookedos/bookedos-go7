@@ -385,7 +385,7 @@ class NoteActivity : Activity(), ConvertSheet.Host {
 
         val formats = listOf(
             Triple("PDF", "Strokes stay vector and searchable", 0),
-            Triple("PNG", "Flattened at panel resolution", 1),
+            Triple("PNG", if (shareScope == 1 && notebook.pages.size > 1) "One picture per page, at panel resolution" else "Flattened at panel resolution", 1),
             Triple("Plain text", "Recognised handwriting only", 2)
         )
         for ((name, hint, i) in formats) {
@@ -443,6 +443,7 @@ class NoteActivity : Activity(), ConvertSheet.Host {
         val selected = if (scope == 2) canvas.selectedStrokes() else emptyList()
         closeSheet()
         toast("Making the file")
+        if (format == 1 && pages.size > 1) { sharePictures(pages, base, send); return }
         this.scope.launch {
             val (name, mime) = when (format) {
                 0 -> "$base.pdf" to "application/pdf"
@@ -486,6 +487,39 @@ class NoteActivity : Activity(), ConvertSheet.Host {
         }
     }
 
+    /**
+     * "All pages" as pictures: one PNG for each page, made and saved one at a time, then handed over together. All of
+     * them or none: when one cannot be made or saved, those already in Downloads from this go are taken out again.
+     */
+    private fun sharePictures(pages: List<Int>, base: String, send: Boolean) {
+        val names = PageExport.pngNames(base, pages.size)
+        this.scope.launch {
+            val saved = ArrayList<android.net.Uri>()
+            val failed = withContext(Dispatchers.IO) {
+                pages.indices.firstOrNull { i ->
+                    val tmp = java.io.File(cacheDir, names[i])
+                    val uri = try {
+                        val pg = Page(notebook.pageFile(pages[i]), template = notebook.template)
+                        val made = try { pg.load(); PageExport.exportPng(pg, tmp) } finally { pg.close() }
+                        if (made) saveToDownloads(tmp, names[i], "image/png") else null
+                    } catch (_: Exception) { null } finally { tmp.delete() }
+                    if (uri != null) saved += uri
+                    uri == null
+                }?.also { for (u in saved) try { contentResolver.delete(u, null, null) } catch (_: Exception) {} }
+            }
+            if (failed != null) { toast("Could not save ${names[failed]}. No pages were saved."); return@launch }
+            if (send) {
+                val i = android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = "image/png"
+                    putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, saved)
+                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                try { startActivity(android.content.Intent.createChooser(i, "Share ${saved.size} pages")) }
+                catch (_: Exception) { toast("Saved ${saved.size} pages to Downloads. No app offered to take them.") }
+            } else toast("Saved ${saved.size} pages to Downloads.")
+        }
+    }
+
     /** The selection as text: the same recognition the copy action uses. */
     private suspend fun selectionText(strokes: List<com.bookedos.inknotes.ink.Stroke>): String {
         val r = recognizer()
@@ -495,21 +529,28 @@ class NoteActivity : Activity(), ConvertSheet.Host {
         return withContext(Dispatchers.Default) { r.recognize(strokes, p.width, p.height) }.asText()
     }
 
-    private fun saveToDownloads(src: java.io.File, name: String, mime: String): android.net.Uri? = try {
-        val values = android.content.ContentValues().apply {
-            put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
-            put(android.provider.MediaStore.Downloads.MIME_TYPE, mime)
-            put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
-        }
+    /** [src] in Downloads as [name], or null with nothing left there (the storage is full, say). */
+    private fun saveToDownloads(src: java.io.File, name: String, mime: String): android.net.Uri? {
         val resolver = contentResolver
-        val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-        if (uri != null) {
-            resolver.openOutputStream(uri)?.use { out -> src.inputStream().use { it.copyTo(out) } }
-            values.clear(); values.put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
+        var uri: android.net.Uri? = null
+        return try {
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Downloads.DISPLAY_NAME, name)
+                put(android.provider.MediaStore.Downloads.MIME_TYPE, mime)
+                put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
+            }
+            uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            if (uri != null) {
+                (resolver.openOutputStream(uri) ?: throw java.io.IOException("no stream")).use { out -> src.inputStream().use { it.copyTo(out) } }
+                values.clear(); values.put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            }
+            uri
+        } catch (_: Exception) {
+            uri?.let { try { resolver.delete(it, null, null) } catch (_: Exception) {} }
+            null
         }
-        uri
-    } catch (_: Exception) { null }
+    }
 
     // ------------------------------------------------------------------ ConvertSheet.Host
 

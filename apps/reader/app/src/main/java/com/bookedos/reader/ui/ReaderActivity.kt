@@ -289,10 +289,13 @@ class ReaderActivity : Activity(), ScreenCleans.CleansItself {
                     prefetching.clear()   // a prefetch posted before this relayout is dropped by its generation
                     if (clean || cleanOnLanding) cleanPage()
                     prefetch(1)
+                    // the same pages: an index already built still holds; one being built was dropped with the old generation
+                    if (indexWanted) startIndex()
                     return@post
                 }
                 if (b.isReflowable) ensureTextCount(b, count)
-                ensureIndex(b, count)
+                bookIndex = null                     // the old layout's page numbers
+                if (indexWanted) startIndex()        // someone is waiting for it: built again for these pages
                 clearCache()
                 // bookmarks from another layout are looked for before the page is rendered, so it lands with its ribbon:
                 // looked for after, the ribbon came a frame after the page
@@ -1664,7 +1667,8 @@ class ReaderActivity : Activity(), ScreenCleans.CleansItself {
         } } }
     }
     /** Takes the sheet off (no longer [sheet] while it goes, so what its going sets off sees the page without it). */
-    private fun closeSheet(darkClean: Rect? = null) { val s = sheet; sheet = null; sheetLeaving = null; s?.let { root.removeView(it) }; requestPageUpdate(UpdateQuality.TEXT, darkClean = darkClean) }
+    private fun closeSheet(darkClean: Rect? = null) { val s = sheet; sheet = null; sheetLeaving = null; askWaiting = null; peopleWaiting = false   /* closed by its X, Back or a tap beside it: nothing opens by itself later */
+        s?.let { root.removeView(it) }; requestPageUpdate(UpdateQuality.TEXT, darkClean = darkClean) }
 
     /**
      * The sheet a row of which set a jump going (a Contents row, a note, More's jumps). It stays up until the page it asked
@@ -1802,14 +1806,28 @@ class ReaderActivity : Activity(), ScreenCleans.CleansItself {
 
     // ------------------------------------------------------------------ ask about the book (offline, the book's own words)
 
-    /** The book's index of people and places (data/BookIndex), built after each layout from the pages' text; null until then. */
+    /**
+     * The book's index of people and places (data/BookIndex), built from the pages' text when Ask about the book or People
+     * and places is opened, and kept until the next layout. Until 2026-12-28 it was built at every open and every font or
+     * margin change: the whole book read for two rows of the menu that are rarely opened.
+     */
     private var bookIndex: BookIndex? = null
     private var indexGen = -1
     /** A question asked before the index was ready: answered the moment it is. */
     private var askWaiting: String? = null
-    private fun ensureIndex(b: Book, count: Int) {
-        if (indexGen == generation || count <= 0) return
-        indexGen = generation; bookIndex = null
+    /** People and places was opened before the index was ready: its list takes the note's place the moment it is. */
+    private var peopleWaiting = false
+    private val indexWanted: Boolean get() = askWaiting != null || peopleWaiting
+    /** How many times an index was started (the tests: an open and a font change start none). */
+    internal var indexBuilds = 0
+        private set
+
+    /** Main thread: builds the index for the layout on the screen, unless it is there or on its way. A layout on its way starts it as it lands. */
+    private fun startIndex() {
+        val b = book ?: return
+        val count = pageCount
+        if (bookIndex != null || relayoutPending || indexGen == generation || count <= 0) return
+        indexGen = generation; indexBuilds++
         val gen = generation
         val texts = ArrayList<String>(count)
         engine.post {
@@ -1818,14 +1836,21 @@ class ReaderActivity : Activity(), ScreenCleans.CleansItself {
                 val end = min(count, texts.size + TEXT_COUNT_CHUNK)
                 for (q in texts.size until end) texts += try { b.text(q) } catch (_: Exception) { "" }
                 if (texts.size < count) engine.post { chunk() }
-                else { val ix = BookIndex.build(texts); main.post { if (gen == generation) { bookIndex = ix; Log.d(TAG, "book index: ${ix.entities.size} names from ${ix.pages} pages"); askWaiting?.let { q -> askWaiting = null; answer(q) } } } }
+                else { val ix = BookIndex.build(texts); main.post { if (gen == generation) { bookIndex = ix; Log.d(TAG, "book index: ${ix.entities.size} names from ${ix.pages} pages"); indexReady() } } }
             }
             chunk()
         }
     }
 
+    private fun indexReady() {
+        val q = askWaiting; val people = peopleWaiting
+        askWaiting = null; peopleWaiting = false
+        if (q != null) answer(q) else if (people) openPeople()
+    }
+
     private var lastQuestion = ""
     private fun openAsk() {
+        startIndex()   // while the question is typed
         val input = SteadyEdit(this).apply { setTextColor(Design.DIALOG_INK); hint = "Who is… / What happened with…"; inputType = InputType.TYPE_CLASS_TEXT; setText(lastQuestion); setSelection(lastQuestion.length); setPadding(Design.dp(context, 16f), Design.dp(context, 12f), Design.dp(context, 16f), Design.dp(context, 12f)) }
         Modal.show(Design.dialog(this).setTitle("Ask about the book").setView(input)
             .setPositiveButton("Ask") { _, _ -> val q = input.text.toString().trim(); if (q.isNotEmpty()) { lastQuestion = q; answer(q) } }
@@ -1836,8 +1861,9 @@ class ReaderActivity : Activity(), ScreenCleans.CleansItself {
     private fun answer(q: String) {
         val ix = bookIndex
         if (ix == null) {
-            askWaiting = q
-            openSheet(Design.Sheet(this, q) { askWaiting = null; dismissSheet() }.also { it.content.addView(Design.sheetNote(this, "Reading the book…")) })
+            openSheet(Design.Sheet(this, q) { dismissSheet() }.also { it.content.addView(Design.sheetNote(this, "Reading the book…")) })
+            askWaiting = q   // after openSheet, which closes the sheet before it and with it what was waited for
+            startIndex()
             return
         }
         val a = ix.ask(q, pageIndex)
@@ -1875,7 +1901,12 @@ class ReaderActivity : Activity(), ScreenCleans.CleansItself {
     /** The book's people and places so far, most mentioned first; a row asks about that one. */
     private fun openPeople() {
         val ix = bookIndex
-        if (ix == null) { askWaiting = null; openSheet(Design.Sheet(this, "People and places") { dismissSheet() }.also { it.content.addView(Design.sheetNote(this, "Reading the book… open this again in a moment.")) }); return }
+        if (ix == null) {
+            openSheet(Design.Sheet(this, "People and places") { dismissSheet() }.also { it.content.addView(Design.sheetNote(this, "Reading the book…")) })
+            peopleWaiting = true
+            startIndex()
+            return
+        }
         val list = ix.people().filter { it.first.page <= pageIndex }.take(60)
         val s = Design.Sheet(this, "People and places") { dismissSheet() }
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }

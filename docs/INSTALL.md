@@ -80,6 +80,8 @@ bootloader (advanced, erases the tablet)** follows a method a Go 7 owner publish
 a modified bootloader over the cable, unlocks over fastboot and erases all personal data, then offers to put the
 original bootloader back.
 
+Install offers this step by itself when it meets a locked device, and goes on with the install afterwards.
+
 **Two switches must be on before it starts.** Leave the device running, with the USB cable in. Do not put it into EDL
 mode yourself: the installer does that when both are on.
 
@@ -106,13 +108,17 @@ device start, then choose Unlock again. The backup puts the switch back as it wa
   leave a device that does not start.
 - The modified bootloader was made by someone else, for another Boox model. It is not in the installer: you are asked
   before it is fetched, and it is used only if its checksum matches.
-- The computer must be able to see the device in fastboot mode, and the installer cannot test that beforehand. If it does
-  not, the installer waits while you plug the cable in another way, then looks again: through a USB 2 hub or a USB-A
+- The computer must be able to see the device in fastboot mode. The installer tries that first: the device restarts twice
+  and nothing is changed. Windows often needs Google's USB driver for it, and the installer says how. If the computer does
+  not see it, the installer waits while you plug the cable in another way, then looks again: through a USB 2 hub or a USB-A
   port or adapter (here a hub is fine), another port, or another data cable. The device can wait with a blank screen.
-  If it is never seen, the way back is a full Restore of the backup.
+  If it is never seen, the installer stops there and the device stays as it was. If it was seen in that try but not after
+  the bootloader was written, the way back is a full Restore of the backup.
 - Restoring the backup later locks the bootloader again.
 
 ## 4. First start
+
+If the device asks "Allow USB debugging?", answer that first: setup opens after it. Allow and Cancel are both fine.
 
 The first setup screen ("Let's set you up") shows a 6-digit check code within about a minute. Type it into the
 installer when it asks, so it can confirm the install finished as intended. Already past that screen? Go back to it, or

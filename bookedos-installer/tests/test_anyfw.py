@@ -36,7 +36,8 @@ class Clock:
 def run(answers, seen=({},)):
     ui, clock = Ui(answers), Clock()
     it = iter(list(seen) + [{}] * 1000)
-    got = anyfw.first_start(ui, lambda: next(it), N, "2026120201", "_b", wait=30, sleep=clock.sleep, clock=clock)
+    got = anyfw.first_start(ui, lambda: next(it), N, "2026120201", "_b", wait=30, sleep=clock.sleep, clock=clock,
+                            adb_server=lambda: "running")
     return got, ui
 
 
@@ -51,6 +52,24 @@ class FirstStart(unittest.TestCase):
         got, ui = run([I.answer_code(N, "2026120201", "_b", 7)])
         self.assertEqual(got, "started")
         self.assertIn("the display service (epdbridge) was not running", " ".join(str(x) for x in vars(ui).values()))
+
+    def test_the_usb_question_is_named_and_the_adb_server_is_logged(self):
+        """BK-W6QZQ3 (2026-12-28): the log could not say whether another program's adb had asked the question."""
+        got, ui = run([I.answer_code(N, "2026120201", "_b", 10)], [{"adb": True}])
+        self.assertEqual(got, "started")
+        text = "\n".join(ui.lines)
+        self.assertLess(text.index("Allow USB debugging?"), text.index("check code within"))
+        self.assertIn("adb server on this computer after the restart: running", text)
+        self.assertIn("adb server on this computer now: running", text)
+
+    def test_the_adb_server_look_tells_a_listener_from_none(self):
+        import socket
+        import diag
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0)); s.listen(1)
+            port = s.getsockname()[1]
+            self.assertEqual(diag.adb_server(port), "running")
+        self.assertEqual(diag.adb_server(port), "not running")
 
     def test_no_code_is_not_observed_even_with_usb_up(self):
         self.assertEqual(run([""], [{"adb": True}])[0], "not observed")

@@ -66,7 +66,8 @@ object AtomicFiles {
     fun write(f: File, text: String) {
         f.parentFile?.mkdirs()
         val tmp = File(f.parentFile, f.name + ".tmp")
-        FileOutputStream(tmp).use { o -> o.write(text.toByteArray(Charsets.UTF_8)); o.fd.sync() }
+        try { FileOutputStream(tmp).use { o -> o.write(text.toByteArray(Charsets.UTF_8)); o.fd.sync() } }
+        catch (e: java.io.IOException) { tmp.delete(); throw e }   // half a file on a full storage only makes it fuller
         if (!tmp.renameTo(f)) { f.delete(); if (!tmp.renameTo(f)) { tmp.delete(); throw java.io.IOException("could not replace ${f.name}") } }
     }
 

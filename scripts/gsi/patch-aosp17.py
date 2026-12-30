@@ -152,11 +152,12 @@ BOOKED_APPS = ((READER_APK, "BookedReader"), (NOTES_APK, "BookedNotes"), (KEYBOA
 # not low; was 1.4.6 f9d73a6d1b29
 # 1.4.8 (2026-12-27, the owner: "no status at all, time remaining"): the page says how far an install is and about how
 # long is left (the engine leaves progress.json for it); was 1.4.7 74c51a4f4a39
-UPDATER_APK = f"{BASE}/apps/updater/dist/bookedupdater-1.4.8.apk"
+# 1.4.9 (2026-12-28): the check after a fresh install waits for setup behind "Allow USB debugging?" (Health firstStart).
+UPDATER_APK = f"{BASE}/apps/updater/dist/bookedupdater-1.4.9.apk"
 # 1.2.0 was 5da143b8: (system updates, module guard,
 # Settings' Google Play system update row), on the unit since 17.0.10; the 1.0 the June rebake had (d068f88e) is
 # superseded (2026-11-11); the frozen 1.0 in the rebake folder keeps its own pin in PINNED
-UPDATER_PIN = "dacea29125a2"
+UPDATER_PIN = "8f9e19c2f86a"
 UPDATER_SYS = f"{BASE}/apps/updater/system"
 EARLYGUARD = f"{UPDATER_SYS}/earlyguard/bookedos-earlyguard"     # static, built by tools/gsi/build-earlyguard.sh
 BOOXCHARGER_SH = f"{BASE}/tools/epdbridge/booxcharger.sh"            # off-mode charging frame, called by booxboot.rc
@@ -287,7 +288,8 @@ VIRT_APEX_CP4A_SHA = "2fea355506e63632"
 # (tools/patch-systemui-indication.py) and the real patch date in Settings (tools/patch-settings-securitypatch.py),
 # and are baked whole (CP4A_PIXEL_WHOLE); the keyboard has the number pad with Backspace and Enter beside 0.
 # 2026-12-27: a folder of its own for the OS review's build; the Palma's builds still read cp4a-inputs-20261114 by hash
-CP4A_INPUTS = f"{BASE}/downloads/gsi/cp4a-inputs-20261227"
+# 2026-12-28c: the ten fixes of 1.1.14 (daemon poller retry, E-Ink Settings 0.1.25, Reader 0.1.6)
+CP4A_INPUTS = f"{BASE}/downloads/gsi/cp4a-inputs-20261228c"
 # 2026-11-18 (the owner's notes, all four checked on the Go 7): epdbridge 2cda039e95ce (kb_live: a key's press outline goes
 # out while a finger rests on the keys and without waiting for a pause in typing; was 2518ef40b3ca), E-Ink Settings
 # bc0efa91b987 (the E-Ink tile opens the app under the panel; was 99d56b7bb80b), BookedKeyboard ec90a1f1e481 (Key click;
@@ -390,8 +392,12 @@ CP4A_INPUTS = f"{BASE}/downloads/gsi/cp4a-inputs-20261227"
 # Same day: epdbridge 7884c5dbe2d0 (cleanbuild/epdbridge.new.7884c5db: 523ec0dd4cf2, which was in build 2026122702 only, plus the sound
 # check counting live outputs, not the closed threads in the report's log: found on the Go 7, extreme sleep was never entered): deep idle checked, audio never cut by sleep or turn-off, fewer
 # charger and pen counter reads, location and Bluetooth off on a new install; was c1fea5f9bd58), and Reader 0.1.4.
-CP4A_INPUT_PINS = {"epdbridge": "7884c5dbe2d0", "EpdSettings.apk": "f8089f0255f9", "BookedKeyboard.apk": "66033a20157d",
-                   "BookedReader.apk": "700ee71440b0",   # 0.1.5 (2026-12-28): the theme follows the system until one is chosen; was 0e93ec4c2a9b. 0.1.4 (2026-12-27): the Libby job only while linked, on Wi-Fi; was 9004003255e5. 2026-11-18: Status Line Options rebuilt (was 4300cc186578).   # 2026-11-17b: the contents show a bookmark on the chapter holding it, Libby and local books (was d5370cc315f7). 2026-11-17: Libby contents list the chapters inside a file (The Curious Incident), chapter numbers told from numbered lists by their markup (was 2a1a57f86316). 2026-11-16: Libby covers fetched after linking, Jump to bookmark from the first look (was bd3e202a75fc). 2026-11-14: Libby footnotes, menu X, Text sheet X, menu paint then clean, shelf return + open end on the dark table, covers deep-cleaned row by row
+# 2026-12-28 (after 1.1.13, in no image yet): EpdSettings b82cc61e82dc (0.1.23): setup asks bookedos.dev/api/tz for the time zone once
+# Wi-Fi is on, and guesses nothing from the language. Was f8089f0255f9. The other inputs are unchanged copies of -20261227.
+# Same day: EpdSettings d8533c6c5e99 (0.1.24): the Quick Panel's refresh heading names the app or "all apps", and over the home
+# screen a pick is every app's. Was b82cc61e82dc.
+CP4A_INPUT_PINS = {"epdbridge": "2ca12b7c901c", "EpdSettings.apk": "3a7773c566d8", "BookedKeyboard.apk": "66033a20157d",
+                   "BookedReader.apk": "4567a906b0e0",   # 0.1.6 (2026-12-28): the names index only when asked for; was 700ee71440b0. 0.1.5 (2026-12-28): the theme follows the system until one is chosen; was 0e93ec4c2a9b. 0.1.4 (2026-12-27): the Libby job only while linked, on Wi-Fi; was 9004003255e5. 2026-11-18: Status Line Options rebuilt (was 4300cc186578).   # 2026-11-17b: the contents show a bookmark on the chapter holding it, Libby and local books (was d5370cc315f7). 2026-11-17: Libby contents list the chapters inside a file (The Curious Incident), chapter numbers told from numbered lists by their markup (was 2a1a57f86316). 2026-11-16: Libby covers fetched after linking, Jump to bookmark from the first look (was bd3e202a75fc). 2026-11-14: Libby footnotes, menu X, Text sheet X, menu paint then clean, shelf return + open end on the dark table, covers deep-cleaned row by row
                    "BookedNotes.apk": "459d75fd1129",   # 2026-11-14: dark notes, finished-stroke picture, undo/erase pictures; lasso pen-down fast update, dotted lasso icon
                    "BookedClock.apk": "d030a415f399",   # 2026-11-14: the themed (dock) icon without its box, as are E-Ink Settings, reader and notes
                    "NexusLauncherRelease.apk": "031b76e9544c", "SystemUITitan.apk": "5e7f0c9513ee",
@@ -796,8 +802,9 @@ VIRT_APEX_LINEAGE = f"{BASE}/downloads/gsi/lineage-m3/modules-20261227/com.andro
 # 0.1.1 (2026-11-19): named Notes, About (was bookednotes-2026-11-18-open.apk, 3a0ea7743654)
 # 0.1.2 (2026-11-19): package com.bookedos.inknotes after the rename (0.1.1 was c269b95e3d43)
 # 0.1.3 (2026-12-27): ONNX Runtime's usage reporting out, no network permission (0.1.2 was e4ecfb24c52b)
-NOTES_APK_LINEAGE = f"{BASE}/apps/inknotes/dist/bookednotes-0.1.3-open.apk"
-NOTES_LINEAGE_PIN = "8d68a2b2e791"
+# 0.1.4 (2026-12-28): one redraw an erase event, All pages as PNG, preview pictures whole (0.1.3 was 8d68a2b2e791)
+NOTES_APK_LINEAGE = f"{BASE}/apps/inknotes/dist/bookednotes-0.1.4-open.apk"
+NOTES_LINEAGE_PIN = "6ccf10dbc184"
 # No-Google build, 2026-11-15 (docs/specs/BOOKED-APPS-PLAN.md): BookedClock 1.1.0 (the new layout, Dark theme, R2 timer
 # and stopwatch state) and the two new apps, BookedCalculator (com.bookedos.calculator) and BookedFiles
 # (com.bookedos.files), each checked on the Go 7 before pinning. The Google builds keep their own clock pin.
@@ -838,7 +845,7 @@ LINEAGE_NEW_APPS = [# 1.1.0 (2026-11-18, the owner's notes): no tape; a large an
                     # search, National Weather Service alerts, ipapi.co only on Find my town. Checked on the Go 7 with a
                     # live ZIP search and forecast.
                     # 1.0.1 (same day): Find my town acts on the tap and says how the town was found; Add a place in the place switcher; ZIP+4; towns round a ZIP; an ink map to tap a town or pin a spot (was 9bbae8778b7b)
-                    (f"{BASE}/apps/weather/dist/bookedweather-1.1.8.apk", "BookedWeather", "b102660cf416")]   # 1.1.8 (2026-12-27): widgets refresh on Wi-Fi only; 1.1.7 1c2047bd40a6: 1.1.7 (2026-12-02): no whole-screen Regal pass after each data refresh; 1.1.6 f68d7be142c3 (2026-12-02): the first page key after a touch turns the page; 1.1.5 9d1c143d32e9 (2026-12-02): tab bar plain paper (booked-ui); 1.1.4 39f342f24ca3: the map draws once per zoom or pan, when its tiles are in; 1.1.3 263d7aba3043: picker previews drawn from the real widgets; 1.1.2 51754d6a6be8: widget corners no longer clipped by the launcher; 1.1.1 748462c1a856: the 1.1.0 redesign (five widgets) plus a server's other addresses when the usual one does not answer; was 1.0.3 728561e341d1
+                    (f"{BASE}/apps/weather/dist/bookedweather-1.1.9.apk", "BookedWeather", "fd7b07fefa2f")]   # 1.1.9 (2026-12-28): a full storage no longer closes it, a failed map tile is tried again; b102660cf416: 1.1.8 (2026-12-27): widgets refresh on Wi-Fi only; 1.1.7 1c2047bd40a6: 1.1.7 (2026-12-02): no whole-screen Regal pass after each data refresh; 1.1.6 f68d7be142c3 (2026-12-02): the first page key after a touch turns the page; 1.1.5 9d1c143d32e9 (2026-12-02): tab bar plain paper (booked-ui); 1.1.4 39f342f24ca3: the map draws once per zoom or pan, when its tiles are in; 1.1.3 263d7aba3043: picker previews drawn from the real widgets; 1.1.2 51754d6a6be8: widget corners no longer clipped by the launcher; 1.1.1 748462c1a856: the 1.1.0 redesign (five widgets) plus a server's other addresses when the usual one does not answer; was 1.0.3 728561e341d1
 # 2026-12-27: libonnxruntime.so (36 MB) was in the image twice, in the APK and beside it. The APK's copy is enough: stored,
 # page aligned, and the app's library path ends in its own APK (as WebView's does). The small JNI library stays beside the
 # APK: a system app without a lib/arm64 folder is given no ABI, and then nothing in the APK is found either.

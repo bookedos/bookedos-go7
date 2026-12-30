@@ -150,7 +150,7 @@ object EngineMain {
                 if (done != null) { keepInstallCode(done.code, done.healthy); return }
                 val build = engine.version()?.build?.toString() ?: ""
                 val suffix = exec("/system/bin/getprop", "ro.boot.slot_suffix").second
-                val well = healthy()
+                val well = healthy(firstStart = true)
                 val block = InstallCheck.answer(c, build, suffix, if (well) 1 else Health.code(unwell ?: ""))
                 d.seek(InstallCheck.CHALLENGE_AT + InstallCheck.ANSWER_OFFSET); d.write(block); d.fd.sync()
                 val back = ByteArray(InstallCheck.REGION)
@@ -370,11 +370,11 @@ object EngineMain {
     }
 
     /** Whether the system that just started is one to keep: core Health, asked with this device's own commands. */
-    private fun healthy(): Boolean {
+    private fun healthy(firstStart: Boolean = false): Boolean {
         // a development device: a test of the undo marks the start as not well, in the engine's own folder
         if (File(DEV, "unwell").exists()) return verdict("marked not well for a test")
         val why = Health({ exec("/system/bin/getprop", it).second }, { exec("/system/bin/pidof", it).second },
-            { c -> exec(*c.toTypedArray()).let { (code, out) -> if (code == 0) out else null } }, { Thread.sleep(it) }, SETTLE_MS).problem()
+            { c -> exec(*c.toTypedArray()).let { (code, out) -> if (code == 0) out else null } }, { Thread.sleep(it) }, SETTLE_MS, firstStart = firstStart).problem()
         return why == null || verdict(why)
     }
 

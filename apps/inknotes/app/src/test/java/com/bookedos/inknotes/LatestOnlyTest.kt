@@ -58,9 +58,11 @@ class LatestOnlyTest {
     }
 
     @Test fun `a search queued behind a newer one is not even run`() {
+        val started = CountDownLatch(1)
         val release = CountDownLatch(1)
         val ran = ArrayList<String>()
-        runner.submit({ release.await(5, TimeUnit.SECONDS); synchronized(ran) { ran.add("first") } }) {}
+        runner.submit({ started.countDown(); release.await(5, TimeUnit.SECONDS); synchronized(ran) { ran.add("first") } }) {}
+        assertTrue(started.await(5, TimeUnit.SECONDS))   // or, on a busy machine, the first is overtaken before it starts
         runner.submit({ synchronized(ran) { ran.add("second") } }) {}
         runner.submit({ synchronized(ran) { ran.add("third") } }) {}
         release.countDown()

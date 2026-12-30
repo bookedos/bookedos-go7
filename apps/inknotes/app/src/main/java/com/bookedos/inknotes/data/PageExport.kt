@@ -90,12 +90,28 @@ object PageExport {
 
     fun writeThumbnail(page: Page, dest: File, width: Int = 240): Boolean = writeThumbnail(snapshot(page), dest, width)
 
+    /**
+     * Written beside [dest], put onto the storage and renamed into place, as [writeWhole] does for text: written in place, a
+     * power cut part way left a broken picture newer than its page, which nothing drew again until the page was edited
+     * (2026-12-28). One at a time: a note being left and the Pages screen can both be writing the same page's picture.
+     */
     fun writeThumbnail(page: Snapshot, dest: File, width: Int = 240): Boolean = try {
         val bmp = thumbnail(page, width)
-        FileOutputStream(dest).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        val ok = synchronized(thumbnailWrites) { writePictureWhole(dest) { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) } }
         bmp.recycle()
-        true
+        ok
     } catch (_: Exception) { false }
+
+    private val thumbnailWrites = Any()
+
+    /** [dest] as [write] fills it, whole or not at all: false, and the file as it was, when it could not be written. */
+    internal fun writePictureWhole(dest: File, write: (java.io.OutputStream) -> Boolean): Boolean {
+        val tmp = File(dest.parentFile, "${dest.name}.tmp")
+        return try {
+            val ok = FileOutputStream(tmp).use { val w = write(it); it.fd.sync(); w }
+            if (ok && tmp.renameTo(dest)) true else { tmp.delete(); false }
+        } catch (_: Exception) { tmp.delete(); false }
+    }
 
     /**
      * Every page of a notebook as one PDF.
@@ -181,10 +197,16 @@ object PageExport {
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         draw(Canvas(bmp), page, w, h)
         dest.parentFile?.mkdirs()
-        FileOutputStream(dest).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        val ok = FileOutputStream(dest).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }   // false, not an exception, on a full storage
         bmp.recycle()
-        true
+        ok
     } catch (_: Exception) { false }
+
+    /**
+     * The names [exportPng]'s files get, one for each of [pages] (their places in the notebook, from 0): a PNG holds one
+     * page, so "All pages" is a picture of each (2026-12-28: only the first page was saved). One page alone keeps [base].
+     */
+    fun pngNames(base: String, pages: Int): List<String> = if (pages == 1) listOf("$base.png") else (1..pages).map { "$base p$it.png" }
 
     /**
      * The recognised text of a page, including any corrections.

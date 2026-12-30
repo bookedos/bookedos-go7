@@ -163,13 +163,19 @@ class QuickPanelActivity : Activity() {
 
     // ------------------------------------------------------------------ rows
 
+    /** The light rows' savers, for a panel that goes away with a finger still on a bar. */
+    private val lightSaves = ArrayList<SliderSaves>()
+
     /** One light row: icon, label, [-] bar [+]. Tap - / + steps by 1; hold - is off (0), hold + is the maximum (32). */
     private fun lightRow(parent: LinearLayout, icon: Int, label: String, initial: Int, onValue: (Int) -> Unit) {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(46)) }
         row.addView(ImageView(this).apply { setImageResource(icon); setColorFilter(ink); layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginStart = dp(4) } })
         row.addView(TextView(this).apply { text = label; textSize = 13f; setTextColor(ink); typeface = Typeface.DEFAULT_BOLD; layoutParams = LinearLayout.LayoutParams(dp(80), LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8) } })
         lateinit var bar: SeekBar
-        fun set(v: Int) { val c = v.coerceIn(0, 32); bar.progress = c; onValue(c) }
+        /* a drag saves the settings file at most every SAVE_MS, with where the finger is then, and once more at the lift
+           (2026-12-28; every step of a drag wrote the whole file, and the bridge read it again each time) */
+        val saves = SliderSaves(initial, { run, ms -> later.postDelayed(run, ms) }, { later.removeCallbacks(it) }, onValue).also { lightSaves += it }
+        fun set(v: Int) { val c = v.coerceIn(0, 32); bar.progress = c; saves.now(c) }
         fun stepButton(text: String, tap: () -> Unit, hold: () -> Unit) = TextView(this).apply {
             this.text = text; textSize = 20f; setTextColor(ink); typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
             background = outline(false, 8); layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginStart = dp(2); marginEnd = dp(2) }
@@ -187,9 +193,9 @@ class QuickPanelActivity : Activity() {
             )).apply { setId(0, android.R.id.background); setId(1, android.R.id.progress) }
             minHeight = dp(14); maxHeight = dp(14)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar, p: Int, fromUser: Boolean) { if (fromUser) onValue(p) }
+                override fun onProgressChanged(sb: SeekBar, p: Int, fromUser: Boolean) { if (fromUser) saves.moved(p) }
                 override fun onStartTrackingTouch(sb: SeekBar) {}
-                override fun onStopTrackingTouch(sb: SeekBar) {}
+                override fun onStopTrackingTouch(sb: SeekBar) { saves.now(sb.progress) }
             })
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
         }
@@ -236,13 +242,15 @@ class QuickPanelActivity : Activity() {
     private var stockNow: StockMode? = null
     /** The stock profile's Refresh row (2026-12-12). Since 2026-12-15 (the owner: "if they hold down the refresh button of
      *  whatever they selected, it saves to the app's default refresh"): a tap uses the mode for now, until the app is left; a
-     *  hold saves it as the app's default, which the heading names. With no app known the row is the device's "Other apps". */
+     *  hold saves it for the app. Over the home screen the row is every app's (2026-12-28, the owner: "Trebuchet the default
+     *  Auto. What in the world is that even supposed to mean?"): it named the home app by its internal name and set that
+     *  app alone. An app with a mode of its own keeps it. */
     private fun stockRefreshRow(parent: LinearLayout) {
-        val app = overApp
+        val app = openedOver
         // over an app that schedules its own refresh no stock mode applies: the row says so and changes nothing
-        if (app != null && app in STOCK_MANAGED) { parent.addView(heading("Refresh · ${label(app)}: managed by the app")); return }
+        if (app != null && app in STOCK_MANAGED) { parent.addView(heading("Refresh: ${label(app)}, managed by the app")); return }
         stockNow = app?.let { StockMode.temporary(bridgeState(this)["stock_temp"], it) }
-        val saved = { if (app == null) config.stockOther else stockModeOf(this, config, app) }
+        val saved: () -> StockMode? = { if (app == null) config.stockForAll() else stockModeOf(this, config, app) }   // null: system and other apps differ, no button is the one
         val title = heading("").apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.MIDDLE }
         parent.addView(title)
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -251,7 +259,7 @@ class QuickPanelActivity : Activity() {
                 text = m.title; textSize = 14f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; tag = m.key; maxLines = 1
                 layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f).apply { setMargins(dp(4), 0, dp(4), 0) }
                 fun save(): Boolean {
-                    val after = if (app == null) ConfigStore.editStock(this@QuickPanelActivity, false) { c -> c.copy(stockOther = m) }
+                    val after = if (app == null) ConfigStore.editStock(this@QuickPanelActivity, false) { c -> c.withStockForAll(m, homePackage(this@QuickPanelActivity)) }
                         else ConfigStore.editStock(this@QuickPanelActivity, false) { c -> c.copy(stockApps = c.stockApps + (app to m)) }
                     if (after == null) { recreate(); return false }   // stock no longer in force (R11.7)
                     config = config.copy(stockApps = after.file.stockApps, stockOther = after.file.stockOther, stockSystem = after.file.stockSystem)   // what the file now says (R9.10)
@@ -266,14 +274,14 @@ class QuickPanelActivity : Activity() {
                     if (save()) {
                         // the saved mode is the one in force too: the bridge drops any other picked for now
                         if (app != null) { EinkEventService.emit(this@QuickPanelActivity, "STOCK_TEMP $app ${m.key}"); stockNow = null }
-                        android.widget.Toast.makeText(applicationContext, "${m.title} saved for ${if (app == null) "other apps" else label(app)}", android.widget.Toast.LENGTH_SHORT).show()
+                        android.widget.Toast.makeText(applicationContext, "${m.title} saved for ${if (app == null) "all apps" else label(app)}", android.widget.Toast.LENGTH_SHORT).show()
                     } else android.widget.Toast.makeText(applicationContext, "Not saved, try again", android.widget.Toast.LENGTH_SHORT).show()
                     repaintAll(); true
                 }
             })
         }
-        val paint = { title.text = "Refresh · ${if (app == null) "Other apps" else label(app)} · Default: ${saved().title}"
-            val cur = (stockNow ?: saved()).key; for (i in 0 until row.childCount) { val b = row.getChildAt(i) as TextView; val on = b.tag == cur; b.background = outline(on, 8); b.setTextColor(if (on) paper else ink) } }
+        val paint = { title.text = "Refresh: ${app?.let { label(it) } ?: "all apps"}"
+            val cur = (stockNow ?: saved())?.key; for (i in 0 until row.childCount) { val b = row.getChildAt(i) as TextView; val on = b.tag == cur; b.background = outline(on, 8); b.setTextColor(if (on) paper else ink) } }
         paint(); repaints += paint
         parent.addView(row)
     }
@@ -575,7 +583,7 @@ class QuickPanelActivity : Activity() {
             EinkEventService.emit(this, "STATUS_ICONS"); paintStatus()
         }
     }
-    override fun onPause() { super.onPause(); sbWatch?.stopWatching(); sbWatch = null; later.removeCallbacks(profileWatch) }
+    override fun onPause() { super.onPause(); lightSaves.forEach { it.flush() }; sbWatch?.stopWatching(); sbWatch = null; later.removeCallbacks(profileWatch) }
     override fun onDestroy() { later.removeCallbacksAndMessages(null); super.onDestroy() }
     override fun onStop() { super.onStop(); if (System.currentTimeMillis() - tileClickAt < 12_000) finish() }
     override fun onBackPressed() { finish() }

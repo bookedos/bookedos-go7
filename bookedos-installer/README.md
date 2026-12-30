@@ -101,8 +101,8 @@ Two more choices:
   another Boox model (fetched only after asking, used only if its checksum matches), unlocks over
   fastboot and erases all personal data. Two switches must be on first: USB debug mode, and OEM unlocking. The
   installer opens the page with the OEM unlocking switch on the device and waits; while the switch is off it backs up
-  and writes nothing, because the bootloader would refuse. If the computer does not see the device in fastboot mode,
-  it asks you to try another port, cable or a USB 2 hub, and looks again. No locked Go 7 has been unlocked with this installer yet:
+  and writes nothing, because the bootloader would refuse. It then tries fastboot mode once, before anything is backed
+  up or written. If the computer does not see the device there, it asks you to try another port, cable or a USB 2 hub, and looks again. No locked Go 7 has been unlocked with this installer yet:
   it can leave a device that does not start, and you do it at your own risk.
 - **Send a note to BookedOS.** A bug, a question, anything. It sends only what you type and the installer's
   version. Leave a GitHub or Reddit username or an email address if you want an answer.

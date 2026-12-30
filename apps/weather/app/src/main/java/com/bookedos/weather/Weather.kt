@@ -95,9 +95,16 @@ object Weather {
 
     // ------------------------------------------------------------------ places and settings
 
-    private fun savePlaces() = AtomicFiles.write(File(dir, "places.json"), places.encode())
-    private fun saveSettings() = AtomicFiles.write(File(dir, "settings.json"), Json.write(linkedMapOf("units" to units.encode(), "widgets" to widgetUpdates.name)))
-    private fun saveBindings() = AtomicFiles.write(File(dir, "widgets.json"), PlaceList.encodeBindings(bindings))
+    /**
+     * Every file of the app is saved here. One that cannot be written (the storage is full) is logged and the app goes on
+     * with what it has in memory; the next change saves again. Until 2026-12-28 the failure closed the app.
+     */
+    private fun save(f: File, text: String) {
+        try { AtomicFiles.write(f, text) } catch (e: java.io.IOException) { android.util.Log.w("Weather", "${f.name} not saved: ${e.message}") }
+    }
+    private fun savePlaces() = save(File(dir, "places.json"), places.encode())
+    private fun saveSettings() = save(File(dir, "settings.json"), Json.write(linkedMapOf("units" to units.encode(), "widgets" to widgetUpdates.name)))
+    private fun saveBindings() = save(File(dir, "widgets.json"), PlaceList.encodeBindings(bindings))
 
     @Synchronized fun add(p: Place): PlaceList.Added {
         val old = places[p.id]
@@ -162,7 +169,7 @@ object Weather {
     @Synchronized private fun put(id: String, s: Snapshot, generation: Int = gen(id)) {
         if (generation != gen(id) || places[id] == null) return
         snapshots[id] = s
-        AtomicFiles.write(file(id), s.encode())
+        save(file(id), s.encode())
     }
 
     /** For the tests and screenshots: a place's saved state, as if it had arrived. */

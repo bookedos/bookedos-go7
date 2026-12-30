@@ -217,6 +217,8 @@ class Case(unittest.TestCase):
         (image / "manifest.json").write_text('{"layout": "any", "display": "BookedOS 9"}')
 
         class Job:
+            locked = False
+
             def __init__(s, env, ui, *a, **k):
                 s.ui = ui
 

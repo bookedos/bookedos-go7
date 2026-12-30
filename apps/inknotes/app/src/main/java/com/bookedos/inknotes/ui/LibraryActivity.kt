@@ -535,7 +535,7 @@ class LibraryActivity : Activity() {
 
     /**
      * A page only gets its picture written when it is left in the editor, so a note that was only
-     * ever read has none. Draw the missing ones in the background, then rebuild once, never twice:
+     * ever read has none. Draw the missing ones (and one a power cut left half written) in the background, then rebuild once, never twice:
      * an empty page never gets a file, and retrying it rebuilt the list for ever (2026-09-21).
      */
     private var fillingThumbs = false
@@ -544,7 +544,7 @@ class LibraryActivity : Activity() {
         if (fillingThumbs) return
         val missing = notebooks.filter { nb ->
             val n = nb.pages.firstOrNull() ?: 1
-            nb.id !in thumbsTried && !nb.thumbFile(n).exists() && nb.pageFile(n).exists()
+            nb.id !in thumbsTried && nb.pageFile(n).exists() && (!nb.thumbFile(n).exists() || com.bookedos.inknotes.data.pictureCutShort(nb.thumbFile(n)))
         }
         if (missing.isEmpty()) return
         for (nb in missing) thumbsTried.add(nb.id)

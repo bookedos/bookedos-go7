@@ -58,7 +58,9 @@
                 <data android:mimeType="vnd.android.cursor.dir/video" />
             </intent-filter>
         </activity>
-        <receiver android:name=".CmdReceiver" android:exported="true">
+        <!-- Only the bridge (root, which holds every permission) and adb may send these: without the permission any installed
+             app could change the ink boost or the preset and scroll the app in front (2026-12-28). -->
+        <receiver android:name=".CmdReceiver" android:exported="true" android:permission="android.permission.DUMP">
             <intent-filter><action android:name="com.bookedos.epdsettings.CMD" /></intent-filter>
         </receiver>
         <receiver android:name=".WallpaperReceiver" android:exported="true" android:permission="android.permission.SET_WALLPAPER">

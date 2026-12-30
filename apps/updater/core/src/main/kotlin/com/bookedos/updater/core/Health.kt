@@ -9,6 +9,13 @@ package com.bookedos.updater.core
  * services and the display service all say "running" (a service the image does not have says nothing, and that is
  * not well either: without epdbridge the screen shows nothing); the package manager answers; and the home screen's
  * process is alive and not being restarted over and over.
+ *
+ * [firstStart]: the installer's check after a fresh install, whose answer is written once and undoes nothing. Android
+ * does not start setup (the home screen until setup is done) while "Allow USB debugging?" is open, and a computer with
+ * an adb server running asks that at the first start (our Go 7 2026-12-12, answered after 18 minutes; most likely a
+ * user's BK-6SRE4B and BK-W6QZQ3). So a home screen that is not there yet is waited for: as long as that question is
+ * open, and [FIRST_WAIT_MS] without it. An update's check never waits: the boot guard restarts a start that has not
+ * said "ok" after 8 minutes.
  */
 class Health(
     private val prop: (String) -> String,
@@ -18,6 +25,7 @@ class Health(
     private val sleep: (Long) -> Unit,
     private val settleMs: Long = 30_000L,
     private val homeMs: Long = 10_000L,
+    private val firstStart: Boolean = false,
 ) {
     /** null when well; else the reason, for the engine's log. */
     fun problem(): String? {
@@ -31,6 +39,10 @@ class Health(
             if (state != "running") return "$service is ${state.ifEmpty { "missing" }}"
         }
         if (run(listOf("/system/bin/cmd", "package", "path", "android"))?.startsWith("package:") != true) return "the package manager does not answer"
+        if (firstStart) {
+            waitForHome()
+            if (pidOf("system_server") != before) return "the system process restarted"
+        }
         val pkg = home() ?: return "no home screen"
         if (pkg == CHOOSER) return null                 // two home screens and no choice yet: the person is asked, nothing crashed
         var pid = pidOf(pkg)
@@ -47,6 +59,23 @@ class Health(
         return null
     }
 
+    /** Returns once the home screen runs (or Android asks which one to use), or the time for it is over. */
+    private fun waitForHome() {
+        var alone = 0L
+        var asked = 0L
+        while (true) {
+            val pkg = home()
+            if (pkg == CHOOSER || (pkg != null && pidOf(pkg).isNotEmpty())) return
+            if (usbQuestion()) asked += LOOK_MS else alone += LOOK_MS
+            if (alone > FIRST_WAIT_MS || asked > QUESTION_WAIT_MS) return
+            sleep(LOOK_MS)
+        }
+    }
+
+    /** Whether "Allow USB debugging?" is open. Its place in the task list counts, not the top: asleep, nothing is on top. */
+    private fun usbQuestion(): Boolean = run(listOf("/system/bin/dumpsys", "activity", "activities"))
+        ?.lineSequence()?.any { "Hist " in it && USB_QUESTION in it } == true
+
     /** The package of the home screen Android would open, or null. */
     private fun home(): String? {
         val out = run(listOf("/system/bin/cmd", "package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN",
@@ -58,6 +87,10 @@ class Health(
     companion object {
         val SERVICES = listOf("zygote", "surfaceflinger", "servicemanager", "epdbridge")
         const val CHOOSER = "android"
+        const val USB_QUESTION = ".usb.UsbDebuggingActivity"
+        const val LOOK_MS = 5_000L
+        const val FIRST_WAIT_MS = 300_000L
+        const val QUESTION_WAIT_MS = 12 * 3_600_000L
 
         /**
          * A number for each reason [problem] gives, carried in the installer's check code (InstallCheck) so the computer

@@ -26,7 +26,7 @@ import java.util.Locale
  * Setup's time zone list with search (2026-11-21, the owner: "time zones need type of search as it's cumbersome. for some
  * reason it shows halfway down the list by default too"). LineageOS's setup app cannot take a page from another app, so
  * EinkEventService opens this list in place of its own time zone dialog; the choice goes to the daemon (TZ_SET), which
- * sets it, and Lineage's page shows it on TIMEZONE_CHANGED. The detected or current zone sits first, under the search.
+ * sets it, and Lineage's page shows it on TIMEZONE_CHANGED. The detected zone sits first, under the search.
  */
 class TimeZoneActivity : Activity() {
     data class Zone(val id: String, val city: String, val country: String, val longName: String, val offsetMs: Int, val key: String)
@@ -76,7 +76,8 @@ class TimeZoneActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         all = zones()
-        val first = EinkEventService.tzSuggested ?: java.util.TimeZone.getDefault().id
+        /* the detected zone, or the one already chosen here; neither: no row goes first (2026-12-28) */
+        fun first(): String? = EinkEventService.tzSuggested ?: if (EinkEventService.tzPicked) java.util.TimeZone.getDefault().id else null
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(paper) }
         root.addView(TextView(this).apply {
             text = "Time zone"; textSize = 28f; setTextColor(ink); typeface = Typeface.DEFAULT_BOLD
@@ -109,7 +110,7 @@ class TimeZoneActivity : Activity() {
                 }
                 val z = shown[p]
                 (row.getChildAt(0) as TextView).apply {
-                    text = if (p == 0 && z.id == first && search.text.isEmpty()) "${z.city} (suggested)" else z.city
+                    text = if (p == 0 && z.id == EinkEventService.tzSuggested && search.text.isEmpty()) "${z.city} (suggested)" else z.city
                     setTextColor(ink)
                 }
                 (row.getChildAt(1) as TextView).apply {
@@ -122,7 +123,8 @@ class TimeZoneActivity : Activity() {
         fun refresh() {
             val q = search.text.toString()
             val w = words(q)
-            shown = if (w.isEmpty()) all.filter { it.id == first } + all.filter { it.id != first } else all.filter { matches(it, w) }
+            val f = first()
+            shown = if (w.isEmpty()) all.filter { it.id == f } + all.filter { it.id != f } else all.filter { matches(it, w) }
             adapter.notifyDataSetChanged(); list.setSelection(0)
         }
         list.adapter = adapter
@@ -143,7 +145,11 @@ class TimeZoneActivity : Activity() {
         })
         root.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         refresh()
+        /* the zone came in with the list open: put it first, unless the person is already searching or scrolling */
+        EinkEventService.tzArrived = { if (search.text.isEmpty() && list.firstVisiblePosition == 0) refresh() }
         setContentView(root)
         Ink.bars(window, this)   /* after the content: the bars need the decor view */
     }
+
+    override fun onDestroy() { EinkEventService.tzArrived = null; super.onDestroy() }
 }

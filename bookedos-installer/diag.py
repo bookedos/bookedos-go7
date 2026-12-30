@@ -6,6 +6,7 @@ import logging
 import os
 import platform
 import re
+import socket
 import sys
 from pathlib import Path
 
@@ -129,3 +130,13 @@ def listen(log):
         if isinstance(h, (logging.StreamHandler, ToolMessages)) and not isinstance(h, logging.FileHandler):
             root.removeHandler(h)
     root.addHandler(ToolMessages(log))
+
+
+def adb_server(port: int = 5037) -> str:
+    """"running" or "not running": whether an adb server listens on this computer, ours or another program's. One that
+    runs at the first start makes the device ask "Allow USB debugging?" in front of setup. Nothing is sent to it."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            return "running"
+    except OSError:
+        return "not running"

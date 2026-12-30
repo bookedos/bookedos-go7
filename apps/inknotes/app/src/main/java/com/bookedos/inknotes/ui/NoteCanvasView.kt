@@ -388,13 +388,14 @@ class NoteCanvasView @JvmOverloads constructor(
                 if (idx < 0) return true
                 addHistorical(e, idx)
                 addSample(e.getX(idx), e.getY(idx), e.getPressure(idx), e.eventTime)
-                if (wetSelfDrawn) drawLiveTail()
+                if (erasingStroke) showErased() else if (wetSelfDrawn) drawLiveTail()
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 val idx = e.actionIndex
                 if (!drawing || e.getPointerId(idx) != activePointerId) return true
                 addHistorical(e, idx)
                 addSample(e.getX(idx), e.getY(idx), e.getPressure(idx), e.eventTime)
+                if (erasingStroke) showErased()   // before the lift is told: the daemon cleans the erase's box after it
                 finishStroke()
             }
             MotionEvent.ACTION_CANCEL -> {
@@ -776,7 +777,7 @@ class NoteCanvasView @JvmOverloads constructor(
         erasingStroke = mode == Mode.ERASE ||
             e.getToolType(idx) == MotionEvent.TOOL_TYPE_ERASER ||
             (e.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
-        if (erasingStroke) { eraseAt(e.getX(idx), e.getY(idx)); return }
+        if (erasingStroke) { wetSelfDrawn = false; eraseAt(e.getX(idx), e.getY(idx)); showErased(); return }
         wetSelfDrawn = selfDraws()
         builder.begin(tool, penWidth, e.eventTime)
         addSample(e.getX(idx), e.getY(idx), e.getPressure(idx), e.eventTime)
@@ -910,6 +911,9 @@ class NoteCanvasView @JvmOverloads constructor(
     private val eraseHit = ArrayList<Long>(8)
     private val eraseDirty = RectF()
     private val eraseProbe = RectF()
+    /** What the samples of this event have erased so far, in document units, not yet drawn ([showErased]). */
+    private val eraseOwed = RectF()
+    /** Takes what lies under one sample off the page. Drawn by [showErased], once for all the samples of an event. */
     private fun eraseAt(vx: Float, vy: Float) {
         val p = page ?: return
         val d = toDoc(vx, vy)
@@ -936,9 +940,18 @@ class NoteCanvasView @JvmOverloads constructor(
         }
         if (hit.isEmpty()) return
         p.remove(ArrayList(hit))
+        if (eraseOwed.isEmpty) eraseOwed.set(dirty) else eraseOwed.union(dirty)
+    }
+
+    /**
+     * Draws the page without what this event's samples erased, and asks the panel for that box. Once an event, which is
+     * once a frame: a quick erase brings many samples in one event, and until 2026-12-28 every sample that hit something
+     * drew all the ink on the page again and wrote the daemon a picture.
+     */
+    private fun showErased() {
+        if (eraseOwed.isEmpty) return
+        val r = viewRectOf(eraseOwed); eraseOwed.setEmpty()
         redrawPage()
-        val r = viewRectOf(dirty)
-        invalidate(r.left, r.top, r.right, r.bottom)
         // no pen was lifted here, so the daemon has no reason to repaint of its own accord. CLEAN, not TEXT: a partial
         // repaint leaves the erased ink's outline on the glass (2026-09-26: the eraser, the pen's eraser end and
         // a lasso delete all left the screen "not fully clean"). The daemon gathers every hit of one erase into one box

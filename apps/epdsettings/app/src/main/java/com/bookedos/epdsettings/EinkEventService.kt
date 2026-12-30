@@ -57,6 +57,8 @@ class EinkEventService : AccessibilityService() {
         /** Setup's time zone (TimeZoneActivity): the detected zone, shown first in the list, and whether the person chose one. */
         @Volatile var tzSuggested: String? = null
         @Volatile var tzPicked = false
+        /** The open time zone list, told when the detected zone comes in. Main thread only. */
+        var tzArrived: (() -> Unit)? = null
         private const val SUW = "org.lineageos.setupwizard"
         /** The Palma's vendor build.prop sets persist.sys.timezone=Asia/Shanghai: a fresh setup starts there. */
         private const val VENDOR_TZ = "Asia/Shanghai"
@@ -621,47 +623,51 @@ class EinkEventService : AccessibilityService() {
         }
     }
 
-    /* Setup's time zone (2026-11-21, the owner: "it's defaulting to china timezones. just have it detect which time zone
-       they're in", "time zones need type of search", "it shows halfway down the list"). On LineageOS's date and time page
-       the zone is detected once (update.bookedos.dev/tz answers with the network's zone; without it, a guess from the
-       language's country) and set through the daemon before the person looks; Lineage's own time zone dialog, a long
-       list opened at the current zone, is replaced by TimeZoneActivity (search, the detected zone first). */
-    @Volatile private var tzDetecting = false; @Volatile private var tzGuessed = false
+    /* Setup's time zone (2026-11-21, the owner: "have it detect which time zone they're in", "time zones need type of
+       search"). Since 2026-12-28 ("auto suggest time zones correctly. it's still defaulting to New York"): once Wi-Fi is on
+       in setup, bookedos.dev/api/tz is asked for the zone of this connection, until it answers once; nothing is guessed from the
+       language any more. Nothing known: no suggestion, and UTC in place of the vendor's China default. A fresh device's
+       clock is wrong until the network sets it, and until then a secure connection can be refused: so it asks again
+       every few seconds. Lineage's own time zone dialog is replaced by TimeZoneActivity (search, the suggestion first). */
+    @Volatile private var tzDetecting = false; private var tzTries = 0
+    private val tzAgain = Runnable { tzDetect() }
+    private var setupSeenOver = false
+    /** [setupDone], asked of Android only until it says yes: setup never comes back without a factory reset. */
+    private fun setupOver(): Boolean { if (!setupSeenOver) setupSeenOver = setupDone(); return setupSeenOver }
     private fun setupDone() = android.provider.Settings.Secure.getInt(contentResolver, "user_setup_complete", 0) == 1
     private fun tzFromServer(): String? = try {
-        val c = java.net.URL("https://update.bookedos.dev/tz").openConnection() as java.net.HttpURLConnection
-        c.connectTimeout = 4000; c.readTimeout = 4000; c.useCaches = false
-        val body = try { if (c.responseCode == 200) c.inputStream.bufferedReader().use { it.readText().take(4096) } else "" } finally { c.disconnect() }
+        val c = java.net.URL("https://bookedos.dev/api/tz").openConnection() as java.net.HttpURLConnection
+        c.connectTimeout = 4000; c.readTimeout = 4000; c.useCaches = false; c.instanceFollowRedirects = false
+        c.setRequestProperty("User-Agent", "BookedOS")   /* the default one names the model and the build */
+        val body = try { if (c.responseCode == 200) c.inputStream.bufferedReader().use { r -> val b = CharArray(256); val n = r.read(b); if (n > 0) String(b, 0, n) else "" } else "" } finally { c.disconnect() }
+        /* the list holds Android's canonical names (Asia/Calcutta for Asia/Kolkata) */
         org.json.JSONObject(body).optString("timezone").takeIf { it.isNotEmpty() && java.util.TimeZone.getAvailableIDs().contains(it) }
-    } catch (e: Exception) { Log.i("EinkEvents", "time zone: server lookup failed: ${e.javaClass.simpleName}"); null }
-    private fun tzGuess(): String? {
-        val cc = resources.configuration.locales[0].country.uppercase(java.util.Locale.ROOT)
-        if (cc.isEmpty()) return null
-        val main = mapOf("US" to "America/New_York", "CA" to "America/Toronto", "AU" to "Australia/Sydney", "BR" to "America/Sao_Paulo",
-            "RU" to "Europe/Moscow", "MX" to "America/Mexico_City", "CN" to "Asia/Shanghai", "ID" to "Asia/Jakarta", "KZ" to "Asia/Almaty",
-            "AR" to "America/Argentina/Buenos_Aires", "ES" to "Europe/Madrid", "PT" to "Europe/Lisbon", "NZ" to "Pacific/Auckland",
-            "CL" to "America/Santiago", "DE" to "Europe/Berlin", "GB" to "Europe/London")
-        return main[cc] ?: android.icu.util.TimeZone.getAvailableIDs(android.icu.util.TimeZone.SystemTimeZoneType.CANONICAL_LOCATION, cc, null).firstOrNull()
+            ?.let { android.icu.util.TimeZone.getCanonicalID(it) ?: it }
+    } catch (e: Exception) { Log.i("EinkEvents", "time zone: lookup failed: ${e.javaClass.simpleName}"); null }
+    /** Setup shows a window: look the zone up (again), for up to two minutes from here. */
+    private fun tzStart(onZonePage: Boolean) {
+        if (tzPicked || tzSuggested != null) return
+        if (onZonePage && java.util.TimeZone.getDefault().id == VENDOR_TZ) emit(this, "TZ_SET Etc/UTC")
+        tzTries = 40; tzDetect()
     }
     private fun tzDetect() {
-        if (tzDetecting || tzPicked || setupDone()) return
+        main.removeCallbacks(tzAgain)
+        if (tzDetecting || tzPicked || tzSuggested != null || tzTries <= 0 || setupDone()) return
+        tzTries--
+        if (getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork == null) { main.postDelayed(tzAgain, 3000); return }
         tzDetecting = true
         Thread {
-            val net = tzFromServer()
-            val zone = net ?: if (!tzGuessed) tzGuess() else null
-            if (net == null) tzGuessed = true
-            val cur = java.util.TimeZone.getDefault().id
-            if (zone != null) {
-                if (net != null || tzSuggested == null) tzSuggested = zone
-                /* the network's answer replaces anything the person did not choose; a guess only replaces the vendor's China default */
-                if (!tzPicked && zone != cur && (net != null || cur == VENDOR_TZ)) emit(this, "TZ_SET $zone")
+            val zone = tzFromServer()
+            main.post {
+                tzDetecting = false
+                if (zone == null) { main.postDelayed(tzAgain, 3000); return@post }
+                Log.i("EinkEvents", "time zone: the network's is $zone, was ${java.util.TimeZone.getDefault().id}")
+                tzSuggested = zone
+                if (!tzPicked && !setupDone() && zone != java.util.TimeZone.getDefault().id) emit(this, "TZ_SET $zone")
+                tzArrived?.invoke()
             }
-            Log.i("EinkEvents", "time zone: ${if (net != null) "network says $net" else "guess ${zone ?: "none"}"}, was $cur")
-            if (net != null) tzDone = true   /* one network answer is enough; without one, the next visit to the page asks again */
-            tzDetecting = false
         }.start()
     }
-    @Volatile private var tzDone = false
     /* Setup's welcome page roll (2026-11-21, the Palma's device/palma/welcome): while the page is up (its accessibility
        button is on screen) the daemon is told the animation's box, setup's content area in screen pixels, so it drives that
        box per frame in DU; "off" when anything else comes in front. */
@@ -728,6 +734,9 @@ class EinkEventService : AccessibilityService() {
                 if (!lastWindow.startsWith("$bp/")) { lastWindow = "$bp/$bc"; appWindow = bp to bc; emit(this, "WINDOW $bp $bc keyguard=${keyguardUp()}"); Log.i("EinkEvents", "$bp is in front after all: reported") }
             }
         }
+        /* setup is over and something else is in front: whatever is still held never came (a keyboard or a dialog that
+           closed at once is held too), and holding it kept this check running at every window change (2026-12-28) */
+        if (behindSetup != null && setupOver() && topAppPkg().let { it != null && it != SUW }) behindSetup = null
         if (box != "off" && !lastWindow.startsWith("$SUW/")) {
             Log.i("EinkEvents", "setup is in front again (was ${lastWindow.substringBefore('/')})")
             lastWindow = "$SUW/$suwCls"; appWindow = SUW to suwCls
@@ -760,6 +769,7 @@ class EinkEventService : AccessibilityService() {
             shadeCheck()
             /* setup's first page can come up before this service is bound, and no window event follows while it sits
                there: a windows change (its own drawing, the bars) looks again (2026-11-21, first boot of test system 14) */
+            if (setupOver() && behindSetup == null) return   /* no welcome page any more, and no app's event held behind setup: this ran at every window change for the life of the device (2026-12-28) */
             if (event.packageName?.toString() == SUW || animBoxSent.isEmpty() || animBoxSent == "off") { main.removeCallbacks(animBoxLater); main.postDelayed(animBoxLater, 400) }
             return
         }
@@ -783,13 +793,14 @@ class EinkEventService : AccessibilityService() {
             main.postDelayed(animBoxLater, 400); main.postDelayed(animBoxLater, 1200)
         }
         if (pkg == SUW && !setupDone()) {
-            when (suwTimeZoneState()) {
+            val zonePage = suwTimeZoneState()
+            when (zonePage) {
                 2 -> {
                     performGlobalAction(GLOBAL_ACTION_BACK)
                     main.postDelayed({ startActivity(Intent(this, TimeZoneActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }, 150)
                     return
                 }
-                1 -> if (!tzDone) tzDetect()
+                else -> tzStart(zonePage == 1)
             }
         }
         // the switcher: looked at a moment later, once its actions row is laid out; another app: the pill goes

@@ -28,15 +28,21 @@ object MapTiles {
     private val mem = LruCache<String, Map<String, Mvt.Layer>>(24)
     /** Tiles on their way, each with everyone waiting for it (a page redrawn mid-fetch waits on the same fetch). */
     private val pending = HashMap<String, MutableList<() -> Unit>>()
-    private val failed = HashMap<String, Long>()
+    /** Tiles that could not be had, each with everyone to tell when it may be asked for again. */
+    private val failed = HashMap<String, MutableList<() -> Unit>>()
+    const val RETRY_MS = 60_000L
 
-    /** A tile already in memory, or null; when null it is fetched (or read from disk) and [ready] runs on arrival. */
+    /**
+     * A tile already in memory, or null; when null it is fetched (or read from disk) and [ready] runs on arrival. A tile
+     * that fails is left alone for a minute, then [ready] runs all the same: a map still on the screen draws again and so
+     * asks again. Until 2026-12-28 nobody was told, and the spot stayed blank until the map was moved.
+     */
     fun get(ctx: Context, z: Int, x: Int, y: Int, ready: () -> Unit): Map<String, Mvt.Layer>? {
         val key = "$z-$x-$y"
         mem.get(key)?.let { return it }
         synchronized(pending) {
             pending[key]?.let { it += ready; return null }
-            failed[key]?.let { if (System.currentTimeMillis() - it < 60_000) return null }
+            failed[key]?.let { if (ready !in it) it += ready; return null }
             pending[key] = mutableListOf(ready)
         }
         val dir = File(ctx.cacheDir, "maptiles")
@@ -45,15 +51,17 @@ object MapTiles {
                 val f = File(dir, "$key.pbf")
                 val bytes = if (f.exists() && System.currentTimeMillis() - f.lastModified() < KEEP_MS) f.readBytes() else {
                     val b = fetch(url(z, x, y))
-                    dir.mkdirs(); File(dir, "$key.tmp").apply { writeBytes(b); renameTo(f) }
-                    trim(dir)
+                    // kept for next time when there is room: on a full storage the map is drawn from what came all the same
+                    val tmp = File(dir, "$key.tmp")
+                    runCatching { dir.mkdirs(); tmp.writeBytes(b); tmp.renameTo(f); trim(dir) }.onFailure { tmp.delete() }
                     b
                 }
                 Mvt.read(bytes)
             }.getOrNull()
             if (layers != null) mem.put(key, layers)
-            val waiting = synchronized(pending) { if (layers == null) failed[key] = System.currentTimeMillis(); pending.remove(key).orEmpty() }
+            val waiting = synchronized(pending) { pending.remove(key).orEmpty().also { if (layers == null) failed[key] = it.distinct().toMutableList() } }
             if (layers != null) main.post { waiting.forEach { it() } }
+            else main.postDelayed({ synchronized(pending) { failed.remove(key) }?.forEach { it() } }, RETRY_MS)
         }
         return null
     }

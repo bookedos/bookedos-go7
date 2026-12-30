@@ -117,4 +117,16 @@ class ChoicesTest {
         assertEquals(18 to 7, held.lightApps[chrome]); assertEquals(18, held.cold)
         assertEquals(20 to 4, a.lightSavedFor("other.app", chrome).lightApps["other.app"])
     }
+
+    /** The Quick Panel's refresh row over the home screen says "all apps" (2026-12-28): it must be all of them. */
+    @Test
+    fun aRefreshModeOverHomeIsEveryAppsButKeepsAnAppsOwn() {
+        val before = Config.parse("stock_system=hd\nstock_other=speed\n").copy(stockApps = mapOf("home.app" to StockMode.FAST, "com.example.a" to StockMode.REGAL))
+        assertEquals("two different ones: no button is lit", null, before.stockForAll())
+        val file = Config.replaceStockLines("cold=3\n", before.withStockForAll(StockMode.AUTO, "home.app"))
+        val after = Config.parse(file)
+        assertEquals(StockMode.AUTO, after.stockForAll())
+        assertEquals(StockMode.AUTO to StockMode.AUTO, after.stockSystem to after.stockOther)
+        assertEquals(mapOf("com.example.a" to StockMode.REGAL), after.stockApps)
+    }
 }

@@ -17,8 +17,8 @@ android {
         targetSdk = 36
         // Raise versionCode with any change the launcher shows (name, icon): it keeps its own cache of both (2026-10-11:
         // the new icon stayed the old one in the drawer until this was raised; the clock's build file says the same).
-        versionCode = 25
-        versionName = "0.1.22"
+        versionCode = 28
+        versionName = "0.1.25"
     }
 
     buildTypes {
@@ -44,6 +44,9 @@ android {
 
     packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
 }
+
+// CommandsClosedTest reads the manifest as a file: a changed manifest runs the tests again
+tasks.withType<Test>().configureEach { inputs.file("src/main/AndroidManifest.xml") }
 
 kotlin { compilerOptions { jvmTarget.set(JvmTarget.JVM_17) } }
 

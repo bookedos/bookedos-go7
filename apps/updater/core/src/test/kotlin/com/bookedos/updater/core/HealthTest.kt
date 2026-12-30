@@ -16,8 +16,10 @@ class HealthTest {
         val slept = ArrayList<Long>()
         private val looks = HashMap<String, Int>()
         private fun next(name: String, l: List<String>): String { val i = looks.getOrDefault(name, 0); looks[name] = i + 1; return l[minOf(i, l.size - 1)] }
-        fun health() = Health({ props[it] ?: "" }, { if (it == "system_server") next(it, system) else next(it, home) },
-            { c -> if ("path" in c) packages else homeLine }, { slept.add(it) })
+        /** One answer per look at the open screens; the last one repeats. */
+        var screens = listOf("  * Hist  #0: ActivityRecord{1 u0 com.android.settings/.FallbackHome t1}")
+        fun health(firstStart: Boolean = false) = Health({ props[it] ?: "" }, { if (it == "system_server") next(it, system) else next(it, home) },
+            { c -> if ("path" in c) packages else if ("activities" in c) next("screens", screens) else homeLine }, { slept.add(it) }, firstStart = firstStart)
     }
 
     /** Every reason has its own number, none is 0 (not said) or 1 (well); the installer's REASONS has the same list. */
@@ -64,6 +66,39 @@ class HealthTest {
         assertEquals("the home screen keeps restarting", Device().apply { home = listOf("", "50", "50", "60") }.health().problem())
         val late = Device().apply { home = listOf("", "50", "50", "50") }
         assertNull(late.health().problem()); assertEquals(listOf(30_000L, 10_000L, 10_000L), late.slept)
+    }
+
+    private val question = "    * Hist  #0: ActivityRecord{19192136 u0 com.android.systemui/.usb.UsbDebuggingActivity t7}"
+
+    /** BK-W6QZQ3 (2026-12-28): setup opened late, and the one look had already said "not running". */
+    @Test fun aFirstStartWaitsForSetupBehindTheUsbQuestion() {
+        val hour = 720                                   // looks, 5 s apart: far past the time setup gets on its own
+        val d = Device().apply { home = List(hour) { "" } + "77"; screens = listOf(question) }
+        assertNull(d.health(firstStart = true).problem())
+        assertEquals(hour - 1, d.slept.count { it == Health.LOOK_MS })
+        // the same device at an update's start: no wait, the guard is counting
+        val update = Device().apply { home = List(hour) { "" } + "77"; screens = listOf(question) }
+        assertEquals("the home screen is not running", update.health().problem())
+        assertEquals(listOf(30_000L, 10_000L), update.slept)
+    }
+
+    @Test fun aFirstStartWithoutAHomeScreenStillEnds() {
+        val d = Device().apply { home = listOf("") }
+        assertEquals("the home screen is not running", d.health(firstStart = true).problem())
+        assertEquals(Health.FIRST_WAIT_MS, d.slept.count { it == Health.LOOK_MS } * Health.LOOK_MS)
+        // a question named only as the last paused screen is not open any more
+        val gone = Device().apply { home = listOf(""); screens = listOf(question.replace("* Hist  #0", "mLastPausedActivity")) }
+        assertEquals("the home screen is not running", gone.health(firstStart = true).problem())
+        assertEquals(Health.FIRST_WAIT_MS, gone.slept.count { it == Health.LOOK_MS } * Health.LOOK_MS)
+    }
+
+    @Test fun aFirstStartStillSeesACrashingHomeScreenAndARestartedSystem() {
+        val crash = Device().apply { home = listOf("", "10", "20", "30") }
+        assertEquals("the home screen keeps restarting", crash.health(firstStart = true).problem())
+        val restarted = Device().apply { system = listOf("900", "900", "1400"); home = listOf("", "", "", "50") }
+        assertEquals("the system process restarted", restarted.health(firstStart = true).problem())
+        val quick = Device()
+        assertNull(quick.health(firstStart = true).problem()); assertEquals(listOf(30_000L), quick.slept)
     }
 
     @Test fun twoHomeScreensAndNoChoiceYetIsWell() {

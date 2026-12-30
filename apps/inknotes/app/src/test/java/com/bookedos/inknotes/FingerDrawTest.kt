@@ -199,4 +199,52 @@ class FingerDrawTest {
         assertNotEquals(0, ex.count { (it and 0xFF) < 100 })
         assertFalse(v.page!!.strokes.isEmpty())
     }
+
+    /** What the canvas asks the panel for, counted. */
+    private class Panel : com.bookedos.inknotes.epd.DeviceBackend {
+        val asked = ArrayList<Pair<android.graphics.Rect, com.bookedos.inknotes.epd.UpdateQuality>>()
+        override val fastPathAvailable = true; override val fastPathConfirmed = true; override val describe = "test"
+        override fun claimWritingSurface(screenRect: android.graphics.Rect, nibPx: Int, pressure: Boolean, toneLo: Int, toneHi: Int, whiteInk: Boolean) {}
+        override fun releaseWritingSurface() {}
+        override fun requestUpdate(rect: android.graphics.Rect, quality: com.bookedos.inknotes.epd.UpdateQuality) { asked += android.graphics.Rect(rect) to quality }
+    }
+
+    /** 2026-12-28: every sample of an erase that hit something drew the whole page again and wrote the daemon a picture. */
+    @Test fun `an erase asks the panel once an event, for everything its samples took`() {
+        val v = canvas(fingerDraws = true); val panel = Panel(); v.backend = panel
+        val p = v.page!!
+        for (n in 0 until 6) {   // six short lines side by side, 40 apart
+            val b = com.bookedos.inknotes.ink.StrokeBuilder(); b.begin(com.bookedos.inknotes.ink.Tool.PEN, 3f, 0L)
+            for (i in 0..10) b.add(300f + n * 40f, 500f + i * 10f, 0.5f, i * 10L)
+            p.add(b.build(p.newStrokeId())!!)
+        }
+        v.redrawPage(); shot(v)
+        v.mode = NoteCanvasView.Mode.ERASE
+        val z = v.viewScale
+        v.onTouchEvent(ev(1000, 1000, MotionEvent.ACTION_DOWN, listOf(P(200f * z, 550f * z, stylus))))
+        assertEquals("nothing under the pen yet", 0, panel.asked.size)
+        // one frame's event with a sample on each line
+        val e = ev(1000, 1010, MotionEvent.ACTION_MOVE, listOf(P(300f * z, 550f * z, stylus)))
+        for (n in 1 until 6) e.addBatch(1010L + n, arrayOf(MotionEvent.PointerCoords().apply { x = (300f + n * 40f) * z; y = 550f * z; pressure = 0.5f }), 0)
+        v.onTouchEvent(e)
+        assertEquals("all six are gone", 0, p.strokeCount)
+        val (box, q) = panel.asked.single()
+        assertEquals(com.bookedos.inknotes.epd.UpdateQuality.SCRUB, q)
+        assertTrue("the box covers the first line and the last: $box", box.left <= 300f * z && box.right >= 500f * z)
+        v.onTouchEvent(ev(1000, 1030, MotionEvent.ACTION_UP, listOf(P(520f * z, 550f * z, stylus))))
+        assertEquals("nothing more at the lift", 1, panel.asked.size)
+        val blank = canvas(fingerDraws = true)
+        assertArrayEquals("the page is blank again", IntArray(1264 * 1500).also { shot(blank).getPixels(it, 0, 1264, 0, 0, 1264, 1500) }, IntArray(1264 * 1500).also { shot(v).getPixels(it, 0, 1264, 0, 0, 1264, 1500) })
+    }
+
+    @Test fun `what the lift's own samples erase is shown too`() {
+        val v = canvas(fingerDraws = true); val panel = Panel(); v.backend = panel; val p = v.page!!
+        val b = com.bookedos.inknotes.ink.StrokeBuilder(); b.begin(com.bookedos.inknotes.ink.Tool.PEN, 3f, 0L)
+        for (i in 0..10) b.add(300f, 500f + i * 10f, 0.5f, i * 10L)
+        p.add(b.build(p.newStrokeId())!!); v.redrawPage(); shot(v); v.mode = NoteCanvasView.Mode.ERASE
+        val z = v.viewScale
+        v.onTouchEvent(ev(1000, 1000, MotionEvent.ACTION_DOWN, listOf(P(200f * z, 550f * z, stylus))))
+        v.onTouchEvent(ev(1000, 1010, MotionEvent.ACTION_UP, listOf(P(300f * z, 550f * z, stylus))))
+        assertEquals(0, p.strokeCount); assertEquals(1, panel.asked.size)
+    }
 }

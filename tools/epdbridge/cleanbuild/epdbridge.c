@@ -696,12 +696,14 @@ static void *alarm_main(void *a) {
     }
     return NULL;
 }
+static int alarm_again = 0;          /* the alarm's thread could not be started: poller_tick tries again */
 static void sleep_alarm_start(void) {
     /* Once per run (audit 2026-10-09): the hold is the kernel's (/sys/power/wake_lock), not this process's, so one taken
        by an earlier run that stopped while holding it (a restart between a ring and the poller's pass, or during the
        turn-off's wake) would keep the chip from ever suspending again. Let go of any such hold first. */
     static int stale_released = 0;
     if (!stale_released) { stale_released = 1; sleep_hold(0); }
+    alarm_again = 0;
     if (!cfg_sleep_alarm || alarm_fd >= 0) return;
     /* non-blocking (audit 2026-10-09): the alarm armed again (timerfd_settime clears the count) between its ring waking
        epoll_wait and the read above left that read waiting for the NEXT ring, up to the whole deep sleep wait or for good
@@ -711,7 +713,7 @@ static void sleep_alarm_start(void) {
     if (alarm_fd < 0) { fprintf(stderr, "epdbridge: sleep timers: no wake alarm (%s); deep sleep acts at the next wake, no turn-off\n", strerror(errno)); return; }
     pthread_t th;
     if (pthread_create(&th, NULL, alarm_main, NULL) == 0) pthread_detach(th);
-    else { close(alarm_fd); alarm_fd = -1; }
+    else { close(alarm_fd); alarm_fd = -1; alarm_again = 1; }
 }
 /* the alarm at the earliest wait still pending, or off */
 static void sleep_alarm_arm(void) {
@@ -6683,6 +6685,19 @@ static void *state_poller(void *a) {
     }
     return NULL;
 }
+/* Starts the poller, and again from the loop (the 3.2 s jobs) for as long as it could not be started. A start that failed
+   at boot (no memory for the thread) used to leave the poller off until a restart, and with it the sleep timers, which
+   only it runs: the reader never went to sleep (2026-12-28). Until the thread runs, the loop does the timers' turn. */
+static int poller_start(void) {
+    pthread_t th; poll_run = 1;
+    if (pthread_create(&th, NULL, state_poller, NULL) == 0) { pthread_detach(th); return 1; }
+    poll_run = 0; return 0;
+}
+static void poller_tick(void) {
+    if (alarm_again) { sleep_alarm_start(); if (alarm_fd >= 0) { sleep_alarm_arm(); fprintf(stderr, "epdbridge: sleep timers: wake alarm started on a later try\n"); } }   /* the same shortage, the same boot: without it no turn-off */
+    if (poll_run) return;
+    if (poller_start()) fprintf(stderr, "epdbridge: state poller thread started on a later try\n"); else sleep_timers_tick();
+}
 
 static void screen_state_tick(void) { SECT("screen_state_tick");
     /* the DSI dpms node stays "On" on this build even with the display off, so ask Android */
@@ -11698,8 +11713,7 @@ int main(int argc, char **argv) {
     /* No ering_open() here: the ring belongs to whichever app is in front, and at boot that is
        nobody. ering_tick() attaches when one appears. */
     { pthread_t th; if (pthread_create(&th, NULL, night_probe, NULL) == 0) pthread_detach(th); }
-    { pthread_t th; poll_run = 1; if (pthread_create(&th, NULL, state_poller, NULL) == 0) pthread_detach(th);
-      else { poll_run = 0; fprintf(stderr, "epdbridge: state poller thread failed, polls stay on the main loop\n"); } }
+    if (!poller_start()) fprintf(stderr, "epdbridge: state poller thread failed, tried again every few seconds\n");
     refresh(wave_big, 1);   /* show whatever is already composed */
     int tick = 0, tick_prev = 0; double tick_frac = 0, long_wait_s = 0;
     /* Housekeeping is counted in ticks, one per loop pass. With idle_ms a quiet pass lasts 100 ms instead of 40, and one
@@ -12765,7 +12779,7 @@ int main(int argc, char **argv) {
         if (!IS_PALMA && cur_invert != applied_invert && !sleeping && !screen_off) { applied_invert = cur_invert; int fd = open("/sys/class/sepdc/debug/night_mode", O_WRONLY | O_CLOEXEC); if (fd >= 0) { unsigned char b = (unsigned char)cur_invert; ssize_t wr = write(fd, &b, 1); (void)wr; close(fd); } want_full = 1; flash_owed = 1; fprintf(stderr, "epdbridge: panel invert %d\n", cur_invert); }
         if (TICK_DUE(80, 0)) { alarm(45); clearerr(stderr);   /* a loop stalled 45 s dies and is restarted by init; a failed log write must not silence us for good */
             if (TICK_DUE(2400, 0)) { int k = open("/dev/kmsg", O_WRONLY | O_CLOEXEC); if (k >= 0) { dup2(k, 2); close(k); } }
-            pen_pump();
+            pen_pump(); poller_tick();
             double c0 = now(); load_conf(); sec(2, now() - c0); vblank_tick(); gms_doze_tick(); pen_pump(); double t1 = now(); if (t - events_seen > 3.0) foreground_tick(); double t2 = now(); sec(3, t2 - t1); if (t - events_seen > 3.0) screen_state_tick(); double t3 = now(); sec(4, t3 - t2);
             health_tick(); pen_pump(); double h1 = now(); sec(6, h1 - t3);
             first_boot_defaults(); skip_swipe_tick(); anim_off_tick(); theme_tick(t); pen_pump(); double h2 = now(); sec(7, h2 - h1);

@@ -95,11 +95,13 @@ def _profile(image_dir: Path, keys: dict, maintainer_keys: dict = None, unit: st
         raise Stop(f"the firmware profile cannot be used: {e}")
 
 
-def first_start(ui, probe, nonce: bytes, build: str, suffix: str, wait=BOOT_WAIT, sleep=time.sleep, clock=time.time):
+def first_start(ui, probe, nonce: bytes, build: str, suffix: str, wait=BOOT_WAIT, sleep=time.sleep, clock=time.time,
+                adb_server=diag.adb_server):
     """The three outcomes after the restart. Returns "verified" (the code BookedOS showed proves a healthy start),
     "started" (BookedOS ran but its own health check failed), or "not observed". Never success by default."""
     ui.say("\n  The first start takes a few minutes; the screen shows the start picture meanwhile.")
     ui.info("watching for BookedOS over USB ...")
+    ui.log("adb server on this computer after the restart: " + adb_server())
     t0, up = clock(), False
     try:
         while clock() - t0 < wait:
@@ -117,7 +119,8 @@ def first_start(ui, probe, nonce: bytes, build: str, suffix: str, wait=BOOT_WAIT
         ui.info("stopped watching USB")
     if not up:
         ui.warn("BookedOS did not show up over USB (USB may simply be off on it)")
-    ui.say("\n  The first setup screen on the device shows a check code within about a minute (\"Let's set you up\").")
+    ui.say("\n  If the device asks \"Allow USB debugging?\", answer it first (Allow or Cancel, both are fine): setup opens after it.")
+    ui.say("  The first setup screen on the device shows a check code within about a minute (\"Let's set you up\").")
     ui.say("  Already past it? Go back to that screen, or press Enter to skip this check.")
     for _ in range(3):
         try:
@@ -132,6 +135,7 @@ def first_start(ui, probe, nonce: bytes, build: str, suffix: str, wait=BOOT_WAIT
             return "verified"
         if got == "started":
             why = install.code_reason(typed, nonce, build, suffix)
+            ui.log("adb server on this computer now: " + adb_server())
             ui.bad("the code says BookedOS started but its own health check failed" + (f": {why}" if why else ""))
             ui.info("If the tablet shows BookedOS and works, it can be used as it is; sending this log helps find the cause.")
             return "started"
@@ -246,6 +250,25 @@ def outstanding_all(roots, unit: str, sure: bool = False) -> list:
     caller holds the tablet."""
     if not unit:
         return []
+    return [p for _, p, names in marks(roots, unit) if unit in names or (not names and not sure)]
+
+
+def marked_in_android(roots, serial: str) -> bool:
+    """Does a mark say the tablet that shows this serial over adb is partly written, or can that not be ruled out? With the
+    modified bootloader on it such a tablet still starts Android, so it can meet a job there (review 2026-12-29). The job
+    then does nothing in Android and goes on into EDL mode, where the mark is read as always and names the Restore."""
+    try:
+        for _, _, names in marks([roots] if isinstance(roots, (str, Path)) else list(roots)):
+            if not names or any(board_serial(n) in ("", serial) for n in names):
+                return True
+    except OSError:
+        return True
+    return False
+
+
+def marks(roots, unit="") -> list:
+    """(when its backup was made, folder, the units it names) for every mark, oldest first. unit: once the manifest names it, the mark's
+    own text is not needed and not read."""
     found, seen = [], set()
     for root in roots:
         root = Path(root)
@@ -281,9 +304,8 @@ def outstanding_all(roots, unit: str, sure: bool = False) -> list:
                 for line in head.decode("utf-8", "replace").splitlines():
                     if line.startswith("unit: ") and line[6:].strip():
                         names.add(line[6:].strip())
-            if unit in names or (not names and not sure):
-                found.append((made, str(p), p))
-    return [p for _, _, p in sorted(found)]
+            found.append((made, p, names))
+    return sorted(found, key=lambda x: (x[0], str(x[1])))
 
 
 def any_mark(root) -> bool:
@@ -395,6 +417,10 @@ def park(s) -> bool:
 
 class Install:
     """Menu "Install BookedOS" on a tablet the profile qualifies."""
+
+    look_lock = True      # ask Android about the bootloader's lock before EDL mode (not right after an unlock)
+    locked = False        # stopped because the bootloader is locked: the menu offers the unlock
+    locked_by_android = False   # and that is what Android said; devinfo was not read
 
     def __init__(self, env, ui, edl, image_dir: Path, backups_root: Path, keys: dict, site: Path, loader_sha: str,
                  vid: int, pid: int, tool: str, session_factory=None, confirmed=False, maintainer_keys=None, mark_roots=None):
@@ -541,6 +567,26 @@ class Install:
         ui.ok("connected again; running the final check from the start")
         return install.Writer(self.s, w.gpt, w.plan, w.log, w.suffix).verify(expected, protected)
 
+    def _stop_locked(self):
+        self.locked = True               # the menu then offers the unlock (bookedos.install_job)
+        for line in locked_help():
+            self.ui.info(line)
+        raise Stop("this tablet's bootloader is locked: BookedOS cannot be installed on it")
+
+    def _lock_look(self, serial):
+        """A locked tablet is told so while Android still runs: until 3.25 it was sent into EDL mode first, which on Windows
+        has its owner install a driver, only to be turned away there (a user's Go 7, 2026-12-29). Only when Android says it
+        in all three places; anything else goes on, and devinfo, read in EDL mode, decides as before."""
+        if marked_in_android(self.backups_root, serial):
+            return True                  # perhaps partly written: EDL mode, where that is told and Restore is named
+        said = [self.edl._adb("-s", serial, "shell", "getprop", name).strip()
+                for name in ("ro.boot.flash.locked", "ro.boot.vbmeta.device_state", "ro.boot.verifiedbootstate")]
+        self.ui.log("lock state, as Android tells it: " + ", ".join(x[:40] or "not told" for x in said))
+        if said == ["1", "locked", "green"]:
+            self.locked_by_android = True
+            self._stop_locked()
+        return True
+
     def _run(self) -> str:
         ui = self.ui
         man = payload(self.image_dir)
@@ -554,7 +600,12 @@ class Install:
         ui.say("  Your personal data is wiped from the tablet; the backup holds it.")
         ui.say("  Step 3 takes about 25 minutes, all of it about 50 minutes for a nearly empty tablet. Charge the tablet to 80% or more first, plug")
         ui.say("  the cable straight into this computer and leave it alone, and keep the computer awake.")
-        if not self.edl.wait():
+        self.edl.before_switch = self._lock_look if self.look_lock else None
+        try:
+            connected = self.edl.wait()
+        finally:
+            self.edl.before_switch = None        # the other jobs share this connection object
+        if not connected:
             raise Stop("no EDL connection")
         self.s = self._open()
         self.opened = time.time()
@@ -597,9 +648,7 @@ class Install:
             raise Stop("this tablet's bootloader lock state could not be read (devinfo starts with "
                        f"{blob[:16].hex() or 'nothing'}); nothing was changed")
         if not unlocked:
-            for line in locked_help():
-                ui.info(line)
-            raise Stop("this tablet's bootloader is locked: BookedOS cannot be installed on it")
+            self._stop_locked()
         ui.ok("bootloader unlocked")
 
         # admission, zero writes unless all pass
@@ -1084,7 +1133,10 @@ UNLOCK_INTRO = (
     "  This is an advanced step for a Go 7 that ships LOCKED and will not take the ordinary unlock command. It is NOT",
     "  needed on a tablet that is already unlocked or that unlocks with 'fastboot flashing unlock' on its own.",
     "",
-    "  What it does, following a method a Go 7 owner published (xevxx):",
+    "  First it checks that this computer can see the tablet in fastboot mode: the tablet restarts twice for that and",
+    "  nothing on it is changed.",
+    "",
+    "  What it does then, following a method a Go 7 owner published (xevxx):",
     "    1. Backs up the whole tablet to this computer (the way back if anything goes wrong).",
     "    2. Writes a modified bootloader, checked against a fixed checksum, to both bootloader slots over the cable.",
     "    3. Restarts the tablet, then over fastboot unlocks the bootloader and ERASES all personal data.",
@@ -1102,11 +1154,11 @@ UNLOCK_INTRO = (
     "      refuses every unlock command. You do not have to look for it: after you type the word, this installer opens",
     "      its page on the tablet. You turn the switch on there. Nothing is backed up or written until it is on.",
     "",
-    "  This computer must also be able to see the tablet in FASTBOOT mode for step 3, and the installer cannot test",
-    "  that before step 2. Windows needs a fastboot driver for the tablet; Linux needs USB permission for it (or the",
-    "  installer started with sudo). Have a second cable or a USB 2 hub to hand: if the tablet is not seen, you can try",
-    "  another connection. If it is never seen, the unlock stops after step 2 and the tablet needs a full Restore from",
-    "  the backup (15 minutes for a nearly empty tablet, up to two hours for a full one) before anything else.",
+    "  This computer must also be able to see the tablet in FASTBOOT mode for step 3. Windows often needs a fastboot",
+    "  driver for that (this installer shows how); Linux needs USB permission for it (or the installer started with",
+    "  sudo). Have a second cable or a USB 2 hub to hand, and change nothing about the connection once it was seen. If",
+    "  it is not seen again after step 2, the tablet needs a full Restore from the backup (15 minutes for a nearly",
+    "  empty tablet, up to two hours for a full one) before anything else.",
     "",
 )
 FASTBOOT_UNSEEN = ("If the tablet is plugged in with a blank screen, this computer may not be able to see devices in fastboot "
@@ -1122,6 +1174,25 @@ FASTBOOT_AGAIN = (
     "     3. Wait 10 seconds, then answer y to look again.",
     "",
 )
+FASTBOOT_DRIVER = (          # Windows only: its own Zadig step is for EDL mode, and the fastboot tool wants Google's driver
+    "  Windows often needs Google's USB driver for this one step. Leave the tablet plugged in as it is, then:",
+    "",
+    "     1. Download 'Google USB Driver' from https://developer.android.com/studio/run/win-usb and unpack the zip.",
+    "     2. Right-click the Start button > Device Manager. Find the tablet: 'Android' or 'Fastboot', often with a",
+    "        yellow mark, or 'Android Bootloader Interface' if the driver is already in. Pick nothing else.",
+    "     3. Right-click it > Update driver > Browse my computer > Let me pick from a list > Show All Devices > Have",
+    "        Disk, and choose android_winusb.inf in the unpacked folder.",
+    "     4. Pick 'Android Bootloader Interface' and accept Windows' warning. Then answer y to look again.",
+    "",
+)
+REHEARSAL = (
+    "  The unlock needs this computer to see the tablet in fastboot mode, so that is tried now, before anything is backed",
+    "  up or written. The tablet restarts into fastboot mode (its screen may stay blank or stand still), and then back",
+    "  into Android. Leave its buttons and the cable alone.",
+    "",
+)
+FASTBOOT_LEAVE = ("Nothing was changed on the tablet. If its screen stays blank or stands still, hold its POWER button about 20 "
+                  "seconds: it then starts as before")
 UNLOCK_ADB_HINT = ("if the tablet has started and nothing happens here, turn on its USB debug mode (Apps, the menu with three "
                    "lines, App Management) and keep the cable in")
 
@@ -1251,6 +1322,8 @@ class Unlock:
         self.switch_since = 0.0 # when the About page was last opened
         self.switch_slow = False  # the owner was told to wake the tablet, because the next page stayed closed
         self.backup_bad = False # the backup was found unusable: no message may promise a Restore from it
+        self.rehearsed = False  # fastboot mode was tried before the first write (seen, or the owner goes on without it)
+        self.rehearsing = False # that try is on: nothing is written yet, and the words say so
 
     # ---- adb / fastboot. The runners return (ok, output); the real ones read the exit code (injected in tests). ----
     def _adb(self, *args, timeout=60):
@@ -1344,9 +1417,10 @@ class Unlock:
                     break
                 self._adb("-s", serial, "reboot", "bootloader")
             else:
-                for line in FASTBOOT_AGAIN:
+                for line in FASTBOOT_AGAIN + (FASTBOOT_DRIVER if getattr(self.env, "os", "") == "win32" else ()):
                     ui.say(line)
-                if not ui.yes("Look for it again? (n = stop; the tablet then needs a full Restore)", default="y"):
+                if not ui.yes("Look for it again? (n = stop; " + ("nothing was changed)" if self.rehearsing else
+                              "the tablet then needs a full Restore)"), default="y"):
                     break
             ui.info("waiting for fastboot mode ...")
         return ""
@@ -1366,7 +1440,7 @@ class Unlock:
         serial over adb; in_android then tells that it left USB and came back running Android."""
         began = time.time()
         end = began + self.FASTBOOT_WAIT
-        gone = self.in_android = False
+        gone = self.in_android = told = False
         while self.serials and time.time() < end:
             ready, total = self._fastboot_list()
             if total > 1:
@@ -1383,6 +1457,9 @@ class Unlock:
             if android:
                 here = android in self._adb_list()[0]
                 gone = gone or not here
+                if gone and not here and not told and self._adb("devices")[1].rstrip().endswith("\tunauthorized"):       # back in Android, and it asks about this computer again
+                    told = True
+                    self.ui.info("the tablet is asking to allow this computer: tap Allow (and 'Always allow') on the tablet")
                 if here and (gone or time.time() - began > 30):      # right after the command adb may still list it
                     self.in_android = True
                     return ""
@@ -1456,6 +1533,62 @@ class Unlock:
             elif ok:
                 self._ask_taps()
         return False
+
+    def _before_edl(self, serial):
+        """Edl.before_switch for Unlock: the switch first, then fastboot mode is tried once. False keeps the tablet in
+        Android; after the try it comes back there and the next look sends it on."""
+        if marked_in_android(self.backups_root, serial):
+            return True                      # perhaps partly written: EDL mode, where that is told and Restore is named
+        if not self._switch_on(serial):
+            return False
+        if self.rehearsed or self._adb("-s", serial, "shell", "getprop", "ro.boot.flash.locked")[1].strip() == "0":
+            return True                      # tried, or there is nothing to unlock
+        brand, model = self._model(serial)
+        if not brand or not model:
+            return False
+        if (brand, model) != ("onyx", "go7"):
+            raise Stop("this is not a Boox Go 7; nothing was changed")
+        self._rehearse(serial)
+        return False
+
+    def _rehearse(self, serial):
+        """The way into fastboot mode and back, before a single byte is written. Whether a computer sees the tablet there
+        could not be known until after both bootloader slots were written, and one that never did ended in a full Restore
+        (a user's Go 7 on a Mac, 2026-12-28; Windows needs a driver). Only looks and restarts: no unlock, no erase. Not
+        known: whether the stock bootloader of every Go 7 takes `reboot bootloader`, so the owner may go on without it."""
+        ui = self.ui
+        ui.head("Try fastboot mode")
+        for line in REHEARSAL:
+            ui.say(line)
+        self.serials, self.rehearsing = {serial}, True
+        try:
+            if not self._adb("-s", serial, "reboot", "bootloader")[0]:
+                ui.warn("the tablet did not confirm the command to enter fastboot mode; it may still have done so")
+            ui.info("waiting for fastboot mode ...")
+            fb = self._reach_fastboot(serial)
+            if fb:
+                for args in (("oem", "device-info"), ("flashing", "get_unlock_ability")):       # they only read
+                    ui.log(f"fastboot {' '.join(args)} (before): " + " ".join(self._fastboot("-s", fb, *args)[1].split())[:300])
+                ui.ok("this computer sees the tablet in fastboot mode")
+                asked = self._fb_reboot(fb)
+                if "no_restart" in self.done:
+                    self.done.remove("no_restart")       # that word is for the end of a run
+                    ui.info(asked)
+                else:
+                    ui.info(asked + " It starts Android now; if it asks, allow this computer again.")
+            elif getattr(ui, "eof", False) or not ui.yes(
+                    "This computer never saw the tablet in fastboot mode. Go on anyway? If it is not seen after the bootloader "
+                    "was written either, the tablet needs a full Restore", default="n"):
+                raise Stop("this computer does not see the tablet in fastboot mode, so the unlock was not started")
+            else:
+                ui.info("Going on without that proof. If the tablet is not in Android now, hold its POWER button about 20 seconds")
+        except BaseException:                # a stop of any kind: another device there, no USB permission, Ctrl+C
+            self._tell_safe(FASTBOOT_LEAVE, bad=False)
+            raise
+        finally:
+            self.rehearsing, self.serials = False, set()
+        self.rehearsed = True
+        self.edl.held_for = "waiting for the device to start Android again ..."
 
     def _developer_options(self, serial):
         """Developer options on for the owner, but only on a tablet without a screen lock: with one, Android asks for the
@@ -1614,18 +1747,18 @@ class Unlock:
             return
 
         # Phase 1 (EDL): confirm the unit, refuse a partly-written tablet or a waiting command, back up, then write.
-        self.edl.before_switch = self._switch_on     # a tablet in Android first gets its OEM unlocking switch turned on
+        self.edl.before_switch = self._before_edl    # in Android first: the OEM unlocking switch, then the fastboot try
         try:
             connected = self.edl.wait()
-        except KeyboardInterrupt:
+        except BaseException:                        # Ctrl+C, or the fastboot try ended it
             if self.switch_page:
-                ui.info(SWITCH_LEFT)
+                self._tell_safe(SWITCH_LEFT, bad=False)
             raise
         finally:
-            self.edl.before_switch = None            # Install, Back up and Restore share this connection object
+            self.edl.before_switch, self.edl.held_for = None, ""     # Install, Back up and Restore share this object
         if not connected:
             raise Stop("OEM unlocking was not turned on. " + SWITCH_LEFT if self.switch_page in ("about", "developer")
-                       else "no EDL connection")
+                       else "no EDL connection" + (". " + SWITCH_LEFT if self.switch_page else ""))
         self.inst.s = self.inst._open()
         self.opened = time.time()
         s = self.inst.s
@@ -1679,6 +1812,10 @@ class Unlock:
         if not self._switch_byte(s, gpt):    # before the backup: nothing is worth doing while it is off
             self.done.append("switch_off")
             raise Stop(SWITCH_OFF)
+        if not self.rehearsed:               # it came by the EDL cable: Android was never asked
+            ui.warn("this computer was not seen to reach the tablet in fastboot mode, because it was already in EDL mode. If it "
+                    "cannot, the tablet needs a full Restore afterwards. To have that tried first, stop now (Ctrl+C), let the "
+                    "tablet start, and choose Unlock again with USB debug mode on")
         self._nothing_else_connected()       # before the long backup, and again right before the first write
         slots = {}
         for name in bookedos.UNLOCK_ABL_NAMES:
@@ -1900,6 +2037,11 @@ class Unlock:
             ui.warn("the original bootloader is back, but the tablet did not confirm the restart command: if it does "
                     "not start by itself, hold its POWER button about 20 seconds")
         return True
+
+    @property
+    def ready_to_install(self):
+        """The bootloader is open and the tablet whole, with no mark left that would send Install to a Restore."""
+        return ("already" in self.done or self.wiped_ok) and not (self.restore_failed or self.marked or self.held or self.wrote)
 
     def _wrapup(self):
         """The last words, each on its own so that a failing screen or log cannot take the way back with it. They say

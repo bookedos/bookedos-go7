@@ -1128,6 +1128,7 @@ class UnlockBootloader(Gate):
             if rest[:1] == ["erase"]:
                 return (erase_ok, "OKAY\n" if erase_ok else "FAILED (remote: 'cannot erase')\n")
             if rest == ["reboot"]:
+                state["rebooted"] = False                         # it leaves fastboot mode, whether or not it says so
                 return (fb_reboot_ok, "")
             return (True, "OKAY\n")
 
@@ -1366,7 +1367,7 @@ class UnlockBootloader(Gate):
         the question when the wait is over (Install and Back up use the same object)."""
         disk, where = S.stock("_b", unlocked=0)
         sent, looks = [], []
-        edl = self.real_edl(lambda: self.SER, sent, [self.ADB_ON] * 5 + [self.EDL_ON])
+        edl = self.real_edl(lambda: self.SER, sent, [self.ADB_ON] * 6 + [self.EDL_ON])
 
         def look(u, serial):
             self.assertEqual(sent, [], "it was sent to EDL mode while the switch was off")
@@ -1376,14 +1377,14 @@ class UnlockBootloader(Gate):
                 mock.patch.object(anyfw.Unlock, "_switch_on", look):
             got, ui, sess, u = self.unlock(disk, where, edl=edl)
         self.assertEqual(got, "unlocked", "\n".join(ui.lines[-15:]))
-        self.assertEqual((looks, sent), ([self.SER] * 4, [self.SER]))
+        self.assertEqual((looks, sent), ([self.SER] * 5, [self.SER]))       # the 4th said yes: fastboot was tried, then on
         self.assertIsNone(edl.before_switch)
         self.assertNotIn("EDL cable straight", "\n".join(edl.ui.lines))
 
     def test_the_real_look_inside_the_real_wait(self):
         disk, where = S.stock("_b", unlocked=0)
         sent = []
-        edl = self.real_edl(lambda: self.SER, sent, [self.ADB_ON] * 6 + [self.EDL_ON])
+        edl = self.real_edl(lambda: self.SER, sent, [self.ADB_ON] * 7 + [self.EDL_ON])
         with mock.patch("bookedos.time.sleep"), mock.patch("bookedos.diag.device", return_value=[]):
             got, ui, sess, u = self.unlock(disk, where, edl=edl, switch=["0", "0", "0", ""])
         self.assertEqual(got, "unlocked", "\n".join(ui.lines[-15:]))
@@ -1391,6 +1392,303 @@ class UnlockBootloader(Gate):
         opened = [a[-1] for k, a in self.seen if k == "adb" and "start" in a]
         self.assertEqual(opened, ["android.settings.DEVICE_INFO_SETTINGS"])     # Developer options never came on here
         self.assertIn("waiting for the switch", "\n".join(edl.ui.lines))
+
+    # ---- fastboot mode is tried before the first write (3.25) ----
+    def tried(self, **how):
+        """Unlock over the real connection object, on a tablet in Android. What was sent where, in order."""
+        disk, where = S.stock("_b", unlocked=0)
+        before, sent, order = disk.copy(), [], []
+        edl = self.real_edl(lambda: self.SER, sent, [self.ADB_ON] * 2 + [self.EDL_ON])
+        sess = S.Session(disk)
+        real = edl.adb_runner
+        edl.adb_runner = lambda a: (order.append("edl") if a[-2:] == ["reboot", "edl"] else None, real(a))[1]
+        with mock.patch("bookedos.time.sleep"), mock.patch("bookedos.diag.device", return_value=[]):
+            got, ui, sess, u = self.unlock(disk, where, edl=edl, sess=sess, **how)
+        return got, ui, sess, u, sent, disk, before, where
+
+    def test_fastboot_mode_is_seen_before_anything_is_written(self):
+        got, ui, sess, u, sent, disk, before, where = self.tried()
+        self.assertEqual(got, "unlocked", "\n".join(ui.lines[-15:]))
+        text = "\n".join(ui.lines)
+        self.assertLess(text.index("this computer sees the tablet in fastboot mode"), text.index("backing up the whole tablet"))
+        self.assertLess(text.index("this computer sees the tablet in fastboot mode"), text.index("writing the modified bootloader"))
+        self.assertNotIn("was not seen to reach the tablet", text)
+        tries = [i for i, (k, a) in enumerate(self.seen) if k == "adb" and a[-2:] == ("reboot", "bootloader")]
+        self.assertEqual(len(tries), 2)
+        between = [a[2:] for k, a in self.seen[tries[0]:tries[1]] if k == "fb" and a[:1] == ("-s",)]
+        self.assertEqual(between, [("oem", "device-info"), ("flashing", "get_unlock_ability"), ("reboot",)], "the try only reads and restarts")
+        self.assertEqual(u.done, ["flashed", "unlocked", "wiped"])
+
+    def test_a_computer_that_never_sees_fastboot_mode_leaves_the_tablet_as_it_was(self):
+        """A user's Go 7, 2026-12-28: both slots were written first, and the way back was a full Restore."""
+        got, ui, sess, u, sent, disk, before, where = self.tried(reboot_ok=False)
+        self.assertEqual((got, sent, self.backups()), ("", [], []))
+        self.nothing_written(sess, disk, before)
+        said = " ".join(ui.lines)
+        self.assertIn(anyfw.FASTBOOT_LEAVE, ui.lines)
+        self.assertNotIn("full Restore)", said)
+        self.assertNotIn("Choose Restore", said)
+        self.assertFalse(u.rehearsed)
+
+    def test_the_owner_may_go_on_without_that_proof(self):
+        """Not every stock bootloader is known to take the command."""
+        with mock.patch.object(anyfw.Unlock, "FASTBOOT_LOOKS", 2):
+            got, ui, sess, u, sent, disk, before, where = self.tried(reboot_ok=False, yes_to=True)
+        self.assertEqual((sent, len(self.backups())), ([self.SER], 1))
+        self.assertEqual(u.done, ["flashed", "no_fastboot"])
+
+    def test_another_device_in_fastboot_mode_ends_the_try(self):
+        got, ui, sess, u, sent, disk, before, where = self.tried(fb_serial="aaaa1111")
+        self.assertEqual((got, sent), ("", []))
+        self.nothing_written(sess, disk, before)
+        self.assertNotIn(("reboot",), self.fb_cmds)
+        self.assertIn(anyfw.FASTBOOT_LEAVE, ui.lines)
+        got, ui, sess, *_ = self.tried(fb_serial="no permissions; see [http://developer.android.com]")
+        self.assertIn(anyfw.FASTBOOT_LEAVE, ui.lines)
+
+    def test_a_failed_try_says_the_switch_is_still_on(self):
+        for how in ({"reboot_ok": False}, {"fb_serial": "aaaa1111"}):
+            with self.subTest(how=how):
+                disk, where = S.stock("_b", unlocked=0)
+                edl = self.real_edl(lambda: self.SER, [], [self.ADB_ON] * 6 + [self.EDL_ON])
+                with mock.patch("bookedos.time.sleep"), mock.patch("bookedos.diag.device", return_value=[]):
+                    got, ui, *_ = self.unlock(disk, where, edl=edl, switch=["0", "0"], **how)
+                self.assertIn(anyfw.SWITCH_LEFT, ui.lines)
+                self.assertEqual((edl.before_switch, edl.held_for), (None, ""))
+
+    def test_a_restart_that_was_not_confirmed_is_not_said_to_happen(self):
+        got, ui, sess, u, *_ = self.tried(fb_reboot_ok=False)
+        text = "\n".join(ui.lines)
+        self.assertIn("did not confirm the restart command", text)
+        self.assertNotIn("It starts Android now", text)
+        self.assertEqual(u.done.count("no_restart"), 1, "only the one at the end")
+        self.assertIn("It starts Android now", "\n".join(self.tried()[1].lines))
+
+    def test_the_time_in_the_try_is_not_waiting_time(self):
+        """A driver takes its owner as long as it takes; the 30 minutes are for a tablet that does not come."""
+        now, sent = [1000.0], []
+        edl = self.real_edl(lambda: self.SER, sent, [self.ADB_ON] * 3 + [self.EDL_ON])
+        def look(serial):
+            if now[0] < 4000:
+                now[0] += 3000
+                edl.held_for = "waiting for the device to start Android again ..."
+                return False
+            return True
+        edl.before_switch = look
+        with mock.patch("bookedos.time.sleep"), mock.patch("bookedos.time.time", lambda: now[0]), mock.patch("bookedos.diag.device", return_value=[]):
+            self.assertTrue(edl.wait())
+        self.assertEqual(sent, [self.SER])
+        self.assertIn("start Android again", "\n".join(edl.ui.lines))
+        self.assertNotIn("waiting for the switch", "\n".join(edl.ui.lines))
+
+    def test_a_slow_start_after_the_try_brings_no_cable_steps(self):
+        for words, shown in (("waiting for the device to start Android again ...", False), ("", True)):
+            now, edl = [1000.0], self.real_edl(lambda: "", [], [{}] * 5 + [self.EDL_ON])
+            edl.held_for = words
+            with mock.patch("bookedos.time.sleep", lambda s: now.__setitem__(0, now[0] + 40)), mock.patch("bookedos.time.time", lambda: now[0]):
+                self.assertTrue(edl.wait())
+            self.assertEqual("EDL cable straight" in "\n".join(edl.ui.lines), shown)
+
+    def test_an_unlocked_tablet_is_not_sent_through_the_try(self):
+        u = anyfw.Unlock(S.Env(), S.Ui(), S.Edl(), self.td, self.td, None, "", 0, 0, "gate",
+                         adb_runner=lambda a: (True, {"ro.boot.flash.locked": "0", "sys.oem_unlock_allowed": "1"}.get(a[-1], "") + "\n"))
+        with mock.patch.object(anyfw.Unlock, "_rehearse") as did:
+            self.assertTrue(u._before_edl(self.SER))
+        did.assert_not_called()
+
+    def test_a_tablet_that_asks_again_is_named(self):
+        adb = lambda a: (True, f"List of devices attached\n{self.SER}\tunauthorized\n")
+        u = anyfw.Unlock(S.Env(), S.Ui(), S.Edl(), self.td, self.td, None, "", 0, 0, "gate", adb_runner=adb,
+                         fastboot_runner=lambda a: (True, ""), sleep=lambda *_: None)
+        u.serials, u.FASTBOOT_WAIT = {self.SER}, 0.05
+        self.assertEqual(u._wait_fastboot_serial(self.SER), "")
+        self.assertEqual("\n".join(u.ui.lines).count("tap Allow"), 1)
+        u.ui, u.adb_runner = S.Ui(), lambda a: (True, f"List of devices attached\n{self.SER}\toffline\n")
+        self.assertEqual(u._wait_fastboot_serial(self.SER), "")
+        self.assertNotIn("tap Allow", "\n".join(u.ui.lines), "a tablet on its way out asks nothing")
+
+    def test_only_a_go_7_is_sent_to_fastboot_mode(self):
+        got, ui, sess, u, sent, disk, before, where = self.tried(model="Palma2")
+        self.assertEqual((got, sent), ("", []))
+        self.assertFalse([a for k, a in self.seen if k == "adb" and "reboot" in a])
+        self.assertIn("not a Boox Go 7", " ".join(ui.bads))
+
+    def test_stopping_the_try_says_how_the_tablet_starts(self):
+        with mock.patch.object(anyfw.Unlock, "_reach_fastboot", side_effect=KeyboardInterrupt):
+            try:
+                got, ui, *_ = self.tried(ui=(ui := S.Ui(words=("UNLOCK",))))
+            except KeyboardInterrupt:
+                pass
+        self.assertIn("hold its POWER button about 20 seconds: it then starts as before", " ".join(ui.lines))
+
+    def test_the_cable_way_says_fastboot_mode_was_not_tried(self):
+        disk, where = S.stock("_b", unlocked=0)
+        got, ui, sess, u = self.unlock(disk, where)
+        self.assertEqual(got, "unlocked")
+        self.assertIn("was not seen to reach the tablet in fastboot mode", " ".join(ui.lines))
+
+    def test_windows_is_told_about_the_driver(self):
+        for system, told in (("win32", True), ("darwin", False)):
+            with self.subTest(system=system):
+                with mock.patch.object(S.Env, "os", system, create=True):
+                    got, ui, *_ = self.tried(reboot_ok=False)
+                self.assertEqual("Google USB Driver" in " ".join(ui.lines), told)
+
+    # ---- Install on a locked tablet (3.25; BK-PQPBXD) ----
+    def test_the_menu_s_install_is_the_one_that_offers_the_unlock(self):
+        import bookedos
+        (self.td / "image").mkdir()
+        (self.td / "image" / "manifest.json").write_text('{"layout": "any"}')
+        ui = mock.Mock(eof=False, trouble=[])
+        picks = iter([0, 6])
+        ui.pick.side_effect = lambda *_: next(picks)
+        with mock.patch.object(bookedos, "install_job", return_value="verified") as job:
+            bookedos.menu(ui, types.SimpleNamespace(dry_run=False), None, self.td, self.td / "image")
+        self.assertEqual(job.call_count, 1)
+
+    def test_right_after_an_unlock_android_is_not_asked(self):
+        disk, where = S.stock("_b")
+        img, _ = self.kit(where, disk.size)
+        sent, asked = [], []
+        edl = self.real_edl(lambda: self.SER, sent, [self.ADB_ON, self.EDL_ON])
+        job = anyfw.Install(S.Env(), S.Ui(words=()), edl, img, self.td / "backups", {KID: DER}, None, "", 0, 0, "gate",
+                            session_factory=S.connect(S.Session(disk)))
+        job.look_lock = False
+        with mock.patch("bookedos.time.sleep"), mock.patch("bookedos.diag.device", return_value=[]), \
+                mock.patch.object(anyfw.Install, "_lock_look", side_effect=lambda *_: asked.append(1) or True):
+            job.run()
+        self.assertEqual((sent, asked, job.locked), ([self.SER], [], False))
+        self.assertIn("bootloader unlocked", job.ui.lines)
+
+    def test_a_partly_written_tablet_that_starts_android_is_told_so(self):
+        """BK-E8SWKE: the modified bootloader is on it, Android runs. Nothing is tried in Android and nothing says "nothing was
+        changed": EDL mode, where the mark is read and Restore is named. A mark that names nobody counts too."""
+        for n, unit in enumerate(("214:4242424242", "")):
+            disk, where = S.stock("_b", unlocked=0)
+            before, folder = disk.copy(), self.td / "backups" / "one"
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / self.MARK).write_bytes(b"x\n" + (f"unit: {unit}\n".encode() if unit else b""))
+            for job in ("unlock", "install"):
+                with self.subTest(unit=unit, job=job):
+                    if job == "unlock":
+                        got, ui, sess, u, sent, disk, _, where = self.tried()
+                        self.assertFalse([a for k, a in self.seen if k == "adb" and "bootloader" in a])
+                    else:
+                        sent = []
+                        edl = self.real_edl(lambda: self.SER, sent, [self.ADB_ON, self.EDL_ON])
+                        real, says = edl.adb_runner, {"ro.boot.flash.locked": "1", "ro.boot.vbmeta.device_state": "locked",
+                                                      "ro.boot.verifiedbootstate": "green"}      # as locked as can be
+                        edl.adb_runner = lambda a, real=real: says[a[-1]] + "\n" if a[-1] in says else real(a)
+                        ui, sess = S.Ui(), S.Session(disk)
+                        j = anyfw.Install(S.Env(), ui, edl, self.kit(where, disk.size)[0], self.td / "backups", {KID: DER}, None, "", 0, 0,
+                                          "gate", session_factory=S.connect(sess))
+                        with mock.patch("bookedos.time.sleep"), mock.patch("bookedos.diag.device", return_value=[]):
+                            j.run()
+                        self.assertFalse(j.locked)
+                    self.assertEqual((sent, sess.writes, sess.resets), ([self.SER], 0, 0))
+                    self.assertIn("partly written", " ".join(ui.bads))
+                    self.assertNotIn("Nothing was changed on the tablet", " ".join(ui.lines))
+
+    def test_a_mark_of_another_tablet_does_not_count(self):
+        folder = self.td / "backups" / "one"
+        folder.mkdir(parents=True)
+        root = self.td / "backups"
+        self.assertFalse(anyfw.marked_in_android(root, self.SER))
+        (folder / self.MARK).write_bytes(b"unit: 214:1\n")
+        self.assertFalse(anyfw.marked_in_android(root, self.SER))
+        self.assertTrue(anyfw.marked_in_android(root, "1"))
+        (folder / self.MARK).write_bytes(b"unit: odd\n")                 # no serial can be made of it: not ruled out
+        self.assertTrue(anyfw.marked_in_android(root, self.SER))
+        with mock.patch.object(anyfw, "marks", side_effect=PermissionError(13, "no")):
+            self.assertTrue(anyfw.marked_in_android(root, self.SER))
+
+    def locked_install(self, said, unlocked=0):
+        """Install over the real connection object, on a tablet whose Android tells these three lock properties."""
+        disk, where = S.stock("_b", unlocked=unlocked)
+        img, _ = self.kit(where, disk.size)
+        sent = []
+        edl = self.real_edl(lambda: self.SER, sent, [self.ADB_ON, self.EDL_ON])
+        real = edl.adb_runner
+        names = ("ro.boot.flash.locked", "ro.boot.vbmeta.device_state", "ro.boot.verifiedbootstate")
+        edl.adb_runner = lambda a: said[names.index(a[-1])] + "\n" if a[-1] in names else real(a)
+        ui, sess = S.Ui(), S.Session(disk)
+        job = anyfw.Install(S.Env(), ui, edl, img, self.td / "backups", {KID: DER}, None, "", 0, 0, "gate", session_factory=S.connect(sess))
+        with mock.patch("bookedos.time.sleep"), mock.patch("bookedos.diag.device", return_value=[]):
+            job.run()
+        self.assertEqual(sess.writes, 0)
+        self.assertIsNone(edl.before_switch)
+        self.assertTrue(job.locked)
+        self.assertIn("bootloader is locked", " ".join(ui.bads))
+        self.assertIn("BookedOS did not change anything", "\n".join(ui.lines))
+        return sent
+
+    def test_a_lock_android_tells_is_met_before_edl_mode(self):
+        self.assertEqual(self.locked_install(("1", "locked", "green")), [])
+
+    def test_anything_less_clear_is_read_in_edl_mode(self):
+        for said in (("", "", ""), ("1", "locked", ""), ("1", "unlocked", "orange"), ("0", "locked", "green")):
+            with self.subTest(said=said):
+                self.assertEqual(self.locked_install(said), [self.SER])
+
+    def install_then(self, yes, ready=True, locked=(True, False), results=("", "verified"), android=True, eof=False):
+        import bookedos
+        ran, answers = [], list(yes)
+
+        class Install:
+            look_lock, locked, locked_by_android = True, False, android
+
+            def __init__(s, *a, **k):
+                pass
+
+            def run(s):
+                n = sum(x.startswith("install") for x in ran)
+                ran.append(f"install look={s.look_lock}")
+                s.locked = locked[n]
+                ui.trouble[:] = ["locked"] if s.locked else []
+                return results[n]
+
+        class Unlock:
+            ready_to_install = ready
+
+            def __init__(s, *a, **k):
+                assert k["keys"]
+
+            def run(s):
+                ran.append("unlock")
+        ui = S.Ui()
+        ui.eof = eof
+        ui.yes = lambda *a, **k: answers.pop(0)
+        with mock.patch.object(anyfw, "Install", Install), mock.patch.object(anyfw, "Unlock", Unlock):
+            got = bookedos.install_job(ui, types.SimpleNamespace(dry_run=False), None, self.td, self.td, "t")
+        self.assertEqual(answers, [], "a question was not asked")
+        if "unlock" in ran and len(ran) == 2:
+            self.assertEqual(ui.trouble, [], "the lock was dealt with and is no trouble any more")
+        return got, ran
+
+    def test_install_offers_the_unlock_and_goes_on_after_it(self):
+        first, last = "install look=True", "install look=False"
+        self.assertEqual(self.install_then([True, True]), ("verified", [first, "unlock", last]))
+        self.assertEqual(self.install_then([False, False]), ("", [first]))                       # not now
+        self.assertEqual(self.install_then([False], android=False), ("", [first]))               # devinfo said it: no doubt
+        self.assertEqual(self.install_then([False, True]), ("verified", [first, last]))          # unlocked before: read it in EDL
+        self.assertEqual(self.install_then([True], eof=True), ("", [first]))                     # nobody is there to answer
+        self.assertEqual(self.install_then([True], ready=False), ("", [first, "unlock"]))         # it did not unlock
+        self.assertEqual(self.install_then([True, False]), ("unlocked", [first, "unlock"]))       # later
+        self.assertEqual(self.install_then([True, True], locked=(True, True), results=("", "")),
+                         ("", [first, "unlock", last]), "still locked: no second round")
+        self.assertEqual(self.install_then([], locked=(False,), results=("",)), ("", [first]))    # another reason: no offer
+
+    def test_ready_to_install_needs_a_whole_tablet(self):
+        u = anyfw.Unlock(S.Env(), S.Ui(), S.Edl(), self.td, self.td, None, "", 0, 0, "gate")
+        self.assertFalse(u.ready_to_install)
+        u.wiped_ok = True
+        self.assertTrue(u.ready_to_install)
+        for name in ("marked", "restore_failed", "held", "wrote"):
+            setattr(u, name, True)
+            self.assertFalse(u.ready_to_install, name)
+            setattr(u, name, False)
+        u.wiped_ok, u.done = False, ["already"]
+        self.assertTrue(u.ready_to_install)
 
     def test_the_instructions_name_both_switches(self):
         text = " ".join(" ".join(anyfw.UNLOCK_INTRO + anyfw.SWITCH_STEPS).split())
@@ -2036,7 +2334,8 @@ class UnlockBootloader(Gate):
                 disk, where = S.stock("_b", unlocked=0)
                 before, sent = disk.copy(), []
                 with mock.patch("bookedos.time.sleep"), mock.patch("bookedos.diag.device", return_value=[]):
-                    got, ui, sess, u = self.unlock(disk, where, edl=self.real_edl(lambda: there, sent, [self.ADB_ON, self.EDL_ON]))
+                    got, ui, sess, u = self.unlock(disk, where, edl=self.real_edl(lambda: there, sent, [self.ADB_ON] * 2 + [self.EDL_ON]),
+                                                     fb_serial=there)
                 self.assertEqual(got, want, "\n".join(ui.lines[-15:]))
                 self.assertEqual(sent, [there])
                 if not want:
@@ -2224,9 +2523,9 @@ class UnlockBootloader(Gate):
             with self.subTest(sent=there):
                 disk, where = S.stock("_b", unlocked=0)
                 before, sent = disk.copy(), []
-                edl = self.real_edl(lambda: there, sent, [self.ADB_ON, self.EDL_ON], reboot_edl_ok=False)
+                edl = self.real_edl(lambda: there, sent, [self.ADB_ON] * 2 + [self.EDL_ON], reboot_edl_ok=False)
                 with mock.patch("bookedos.time.sleep"), mock.patch("bookedos.diag.device", return_value=[]):
-                    got, ui, sess, u = self.unlock(disk, where, edl=edl)
+                    got, ui, sess, u = self.unlock(disk, where, edl=edl, fb_serial=there)
                 self.assertEqual(sent, [there])
                 self.assertEqual(got, want, "\n".join(ui.lines[-15:]))
                 if not want:
