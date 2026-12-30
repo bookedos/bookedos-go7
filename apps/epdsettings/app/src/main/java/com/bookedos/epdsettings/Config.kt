@@ -253,6 +253,7 @@ data class Config(
     val stockSystem: StockMode = StockMode.HD,
     val stockOther: StockMode = StockMode.SPEED,
     val stockGcTaps: Int = 20,            // a full refresh every N taps, 0 = never (4.3.1's Full Refresh by Tap, 0..50)
+    val adaptiveMode: Boolean = false,
     val stockDragSpeed: Boolean = true,   // Speed while dragging (4.3.1's Switch to Speed Mode when dragging)
     val readBack: ReadBack = ReadBack.NONE,
 ) {
@@ -360,6 +361,7 @@ data class Config(
         appendLine("stock_system=${stockSystem.key}")
         appendLine("stock_other=${stockOther.key}")
         appendLine("stock_gc_taps=$stockGcTaps")
+        if (adaptiveMode) appendLine("adaptive_mode=1")
         appendLine("stock_drag_speed=${if (stockDragSpeed) 1 else 0}")
         stockApps.toSortedMap().forEach { (k, v) -> appendLine("stock_app=$k:${v.key}") }
         extra.forEach { appendLine(it) }
@@ -368,7 +370,7 @@ data class Config(
     companion object {
         /** How many times each key appears as a key=value line in [text] (comments and blanks ignored). */
         /** The keys that are the stock refresh profile's own records. */
-        val STOCK_KEYS = setOf("refresh_profile", "stock_system", "stock_other", "stock_gc_taps", "stock_drag_speed", "stock_app")
+        val STOCK_KEYS = setOf("refresh_profile", "stock_system", "stock_other", "stock_gc_taps", "stock_drag_speed", "adaptive_mode", "stock_app")
 
         /** Keys written once per app or rule; a record of one is identified by key and its first field (record id). */
         val MULTI_KEYS = setOf("app", "stock_app", "engine_app", "light_app", "preset", "drag", "profile", "enh", "btn", "scroll")
@@ -438,6 +440,7 @@ data class Config(
             single("stock_system", c.stockSystem.key, StockMode.HD.key, now.stockSystem.key)
             single("stock_other", c.stockOther.key, StockMode.SPEED.key, now.stockOther.key)
             single("stock_gc_taps", c.stockGcTaps.toString(), "20", now.stockGcTaps.toString())
+            single("adaptive_mode", if (c.adaptiveMode) "1" else "0", "0", if (now.adaptiveMode) "1" else "0")
             single("stock_drag_speed", if (c.stockDragSpeed) "1" else "0", "1", if (now.stockDragSpeed) "1" else "0")
             var room = STOCK_APPS_MAX - now.stockApps.size
             (now.stockApps.keys + c.stockApps.keys).forEach { pkg ->
@@ -604,6 +607,7 @@ data class Config(
                     "stock_system" -> if (raw.startsWith(k)) StockMode.fromKey(stockTrim(v))?.let { c = c.copy(stockSystem = it) }
                     "stock_other" -> if (raw.startsWith(k)) StockMode.fromKey(stockTrim(v))?.let { c = c.copy(stockOther = it) }
                     "stock_gc_taps" -> if (raw.startsWith(k)) stockNumber(stockTrim(v))?.let { c = c.copy(stockGcTaps = it.coerceIn(0, 50).toInt()) }
+                    "adaptive_mode" -> if (raw.startsWith(k)) c = c.copy(adaptiveMode = stockTrim(v) == "1")
                     "stock_drag_speed" -> if (raw.startsWith(k)) { val t = stockTrim(v); val n = stockNumber(t); if (n != null) c = c.copy(stockDragSpeed = n != 0L) else if (t.isNotEmpty()) c = c.copy(stockDragSpeed = true) }
                     "stock_app" -> { val t = stockTrim(v); val colon = t.lastIndexOf(':'); val m = if (colon > 0 && raw.startsWith(k)) StockMode.fromKey(t.substring(colon + 1)) else null
                         val pkg = if (colon > 0) t.substring(0, colon) else ""
@@ -772,7 +776,7 @@ object ConfigStore {
                 val result = Config.parse(if (out == before || writeAtomically(f, out, "stock refresh save")) out else before)
                 // applied: every record the edit changed now reads as asked; a rule the cap newly admits elsewhere is not a failure (R13.7)
                 val keys = (now.stockApps.keys + want.stockApps.keys).filter { now.stockApps[it] != want.stockApps[it] }
-                val scalars = { c: Config -> listOf(c.refreshExperimental, c.stockSystem, c.stockOther, c.stockGcTaps, c.stockDragSpeed) }
+                val scalars = { c: Config -> listOf(c.refreshExperimental, c.stockSystem, c.stockOther, c.stockGcTaps, c.stockDragSpeed, c.adaptiveMode) }
                 StockEdit(result, keys.all { result.stockApps[it] == want.stockApps[it] } &&
                     scalars(result).zip(scalars(now)).zip(scalars(want)).all { (rn, w) -> rn.second == w || rn.first == w })
             }
