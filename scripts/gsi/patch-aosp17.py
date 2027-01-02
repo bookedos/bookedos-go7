@@ -896,7 +896,7 @@ SYSTEMUI_TOOLS = ("patch-systemui-battery.py",)
 # (2026-11-20; needs the booxos-lineage-systemui overlay's material_dynamic_primary90)
 # 2026-12-02: no "Viewing full screen" notice over BookedOS and preinstalled apps; apps the person installs still get it
 # (tools/patch-systemui-immersive.py; build its helper first: sh tools/systemui-immersivefix/build.sh)
-SYSTEMUI_LINEAGE_TOOLS = SYSTEMUI_TOOLS + ("patch-systemui-keyguardbar.py", "patch-systemui-immersive.py")
+SYSTEMUI_LINEAGE_TOOLS = SYSTEMUI_TOOLS + ("patch-systemui-keyguardbar.py", "patch-systemui-immersive.py", "patch-systemui-headsup.py")
 
 
 def run_patch_tools(local, tools, check=False):

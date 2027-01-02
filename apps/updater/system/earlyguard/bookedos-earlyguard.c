@@ -51,7 +51,9 @@
 #include <time.h>
 #include <unistd.h>
 #ifdef __linux__
+#include <sys/ioctl.h>
 #include <sys/mount.h>
+#include <sys/sysmacros.h>
 #include <sys/reboot.h>
 #endif
 
@@ -337,9 +339,31 @@ static int plain_system_path(const char *p) { return strncmp(p, "/system/", 8) =
 
 static int unlink_f(const char *p) { return unlink(p) == 0 || errno == ENOENT ? 0 : -1; }
 
+#ifdef __linux__
+#ifndef BLKROSET
+#define BLKROSET _IO(0x12, 93)
+#endif
+/* init marks the block device of a read-only mount read-only as well, and then the kernel refuses to mount it writable
+ * (2027-01-01: no small update could be undone here, and a start marked not well restarted for ever). Android's own mount
+ * command takes that mark off first; so does this. Its own node: nothing has made one under a known name this early. */
+static void unlock_root(void) {
+    const char *node = "/dev/.bookedos-root";
+    struct stat st;
+    int off = 0, fd;
+    if (stat("/", &st)) return;
+    unlink(node);
+    if (mknod(node, S_IFBLK | 0600, st.st_dev)) { logf_("no node for the system's device %u:%u: %s", major(st.st_dev), minor(st.st_dev), strerror(errno)); return; }
+    fd = open(node, O_RDONLY | O_CLOEXEC);
+    if (fd < 0 || ioctl(fd, BLKROSET, &off)) logf_("the system's device stays read-only: %s", strerror(errno));
+    if (fd >= 0) close(fd);
+    unlink(node);
+}
+#endif
+
 static int remount(int rw) {
     if (getenv("BOOTGUARD_NO_REMOUNT")) return 0;
 #ifdef __linux__
+    if (rw) unlock_root();
     return mount(NULL, "/", NULL, MS_REMOUNT | (rw ? 0 : MS_RDONLY), NULL);
 #else
     return -1;
@@ -379,7 +403,7 @@ static int restore_files(void) {
     snprintf(list, sizeof list, "%s%s/undo.list", ROOT, dir);
     char *t = slurp(list, 4 << 20, NULL);
     if (!t) { logf_("no undo list at %s", dir); return -1; }
-    if (remount(1)) { free(t); logf_("could not make /system writable"); return -1; }
+    if (remount(1)) { free(t); logf_("could not make /system writable: %s", strerror(errno)); return -1; }
     int bad = 0;
     for (char *line = t, *next; line && *line; line = next) {
         next = strchr(line, '\n');
