@@ -3,4 +3,7 @@
      job until someone opens it. The daily update check must run on a device whose owner never opened this page. -->
 <config>
     <initial-package-state package="com.bookedos.updater" stopped="false"/>
+    <!-- An update the person started goes on with the screen off: in Doze the app would lose the network and its wake
+         lock. It runs nothing else but the daily check, and that is a job Doze still holds back. -->
+    <allow-in-power-save package="com.bookedos.updater"/>
 </config>

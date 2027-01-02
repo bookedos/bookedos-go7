@@ -22,6 +22,7 @@ object Work {
     private val main = Handler(Looper.getMainLooper())
 
     private lateinit var updates: Updates
+    private var app: Context? = null
     var phase = Phase.IDLE; private set
     var percent = 0; private set
     /** Minutes left of the download or install, once that can be said. */
@@ -35,6 +36,7 @@ object Work {
     fun init(context: Context): Updates {
         if (!::updates.isInitialized) {
             updates = Updates(context)
+            app = context.applicationContext
             offered = updates.offered()
             marker = Pending.read(updates.pendingFile)
         }
@@ -43,7 +45,10 @@ object Work {
 
     fun listen(l: () -> Unit) { listeners += l }
     fun unlisten(l: () -> Unit) { listeners -= l }
-    private fun changed() { for (l in listeners.toList()) l() }
+    private fun changed() { app?.let { KeepGoing.follow(it, busy) }; for (l in listeners.toList()) l() }
+
+    /** An update is on its way in: the device stays awake and the page stays lit until this is over. */
+    val busy: Boolean get() = phase == Phase.DOWNLOADING || phase == Phase.INSTALLING
 
     private var lastSeen: String? = null
 
@@ -218,5 +223,5 @@ object Work {
         changed()
     }
 
-    internal fun initForTest(u: Updates) { updates = u; offered = null; marker = Pending.read(u.pendingFile) }
+    internal fun initForTest(u: Updates, context: Context? = null) { updates = u; app = context; offered = null; marker = Pending.read(u.pendingFile) }
 }

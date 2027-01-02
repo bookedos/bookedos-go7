@@ -4,6 +4,7 @@ package com.bookedos.updater.engine
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
+import com.bookedos.updater.core.Awake
 import com.bookedos.updater.core.Channel
 import com.bookedos.updater.core.DevSwitch
 import com.bookedos.updater.core.DirFsOps
@@ -220,7 +221,7 @@ object EngineMain {
                     }
                     "install" -> error = try {
                         val updates = appDir("files", "updates") ?: throw Refused("The downloaded update is missing")
-                        updates.use { engine.install(source(it, "keys.json"), source(it, "feed.json"), source(it, "payload")) }
+                        Awake().during { updates.use { engine.install(source(it, "keys.json"), source(it, "feed.json"), source(it, "payload")) } }
                         null
                     } catch (e: Refused) { e.message } catch (t: Throwable) {
                         log("install failed: " + android.util.Log.getStackTraceString(t))
@@ -231,7 +232,7 @@ object EngineMain {
                         val dir = stagingDir(sid) ?: throw Refused("Nothing is staged for this update")
                         var done = false
                         dir.use { d ->
-                            engine.install(source(d, Staging.KEYS), source(d, Staging.FEED)) { r -> Staging.payload(r, { name -> source(d, name) }) }
+                            Awake().during { engine.install(source(d, Staging.KEYS), source(d, Staging.FEED)) { r -> Staging.payload(r, { name -> source(d, name) }) } }
                             done = true
                             clearStaging(d)
                         }

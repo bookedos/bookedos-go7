@@ -2,4 +2,5 @@
 <resources>
     <string name="app_name">System update</string>
     <string name="channel_updates">System updates</string>
+    <string name="channel_progress">Update in progress</string>
 </resources>

@@ -5,6 +5,7 @@ import android.app.Activity
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
@@ -148,7 +149,9 @@ class MainActivity : Activity() {
         main.bind(s)
         history.bind(s.history)
         // the percent and the time left change by themselves: ask the daemon for those lines' boxes (no flash, no full refresh)
-        val busy = Work.phase == Phase.DOWNLOADING || Work.phase == Phase.INSTALLING
+        val busy = Work.busy
+        // the screen stays on while the page shows an update going in; the power button and the cover still turn it off
+        if (busy) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (busy && lastHeading != null && lastHeading != s.heading) main.heading.post { region.region(main.heading) }
         if (busy && lastLines != null && lastLines != s.lines) main.lines.post { region.region(main.lines) }
         lastHeading = s.heading; lastLines = s.lines

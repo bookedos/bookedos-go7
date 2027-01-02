@@ -153,11 +153,12 @@ BOOKED_APPS = ((READER_APK, "BookedReader"), (NOTES_APK, "BookedNotes"), (KEYBOA
 # 1.4.8 (2026-12-27, the owner: "no status at all, time remaining"): the page says how far an install is and about how
 # long is left (the engine leaves progress.json for it); was 1.4.7 74c51a4f4a39
 # 1.4.9 (2026-12-28): the check after a fresh install waits for setup behind "Allow USB debugging?" (Health firstStart).
-UPDATER_APK = f"{BASE}/apps/updater/dist/bookedupdater-1.4.9.apk"
+# 1.4.10 (2027-01-01): an update goes on with the screen off (KeepGoing, Awake); was 1.4.9 8f9e19c2f86a
+UPDATER_APK = f"{BASE}/apps/updater/dist/bookedupdater-1.4.10.apk"
 # 1.2.0 was 5da143b8: (system updates, module guard,
 # Settings' Google Play system update row), on the unit since 17.0.10; the 1.0 the June rebake had (d068f88e) is
 # superseded (2026-11-11); the frozen 1.0 in the rebake folder keeps its own pin in PINNED
-UPDATER_PIN = "8f9e19c2f86a"
+UPDATER_PIN = "952b17b0ff80"
 UPDATER_SYS = f"{BASE}/apps/updater/system"
 EARLYGUARD = f"{UPDATER_SYS}/earlyguard/bookedos-earlyguard"     # static, built by tools/gsi/build-earlyguard.sh
 BOOXCHARGER_SH = f"{BASE}/tools/epdbridge/booxcharger.sh"            # off-mode charging frame, called by booxboot.rc
@@ -289,7 +290,8 @@ VIRT_APEX_CP4A_SHA = "2fea355506e63632"
 # and are baked whole (CP4A_PIXEL_WHOLE); the keyboard has the number pad with Backspace and Enter beside 0.
 # 2026-12-27: a folder of its own for the OS review's build; the Palma's builds still read cp4a-inputs-20261114 by hash
 # 2026-12-28c: the ten fixes of 1.1.14 (daemon poller retry, E-Ink Settings 0.1.25, Reader 0.1.6)
-CP4A_INPUTS = f"{BASE}/downloads/gsi/cp4a-inputs-20261228c"
+# 2027-01-01: 1.1.15, the display service with faster scrolling and the hold for updates
+CP4A_INPUTS = f"{BASE}/downloads/gsi/cp4a-inputs-20270101"
 # 2026-11-18 (the owner's notes, all four checked on the Go 7): epdbridge 2cda039e95ce (kb_live: a key's press outline goes
 # out while a finger rests on the keys and without waiting for a pause in typing; was 2518ef40b3ca), E-Ink Settings
 # bc0efa91b987 (the E-Ink tile opens the app under the panel; was 99d56b7bb80b), BookedKeyboard ec90a1f1e481 (Key click;
@@ -396,7 +398,7 @@ CP4A_INPUTS = f"{BASE}/downloads/gsi/cp4a-inputs-20261228c"
 # Wi-Fi is on, and guesses nothing from the language. Was f8089f0255f9. The other inputs are unchanged copies of -20261227.
 # Same day: EpdSettings d8533c6c5e99 (0.1.24): the Quick Panel's refresh heading names the app or "all apps", and over the home
 # screen a pick is every app's. Was b82cc61e82dc.
-CP4A_INPUT_PINS = {"epdbridge": "2ca12b7c901c", "EpdSettings.apk": "3a7773c566d8", "BookedKeyboard.apk": "66033a20157d",
+CP4A_INPUT_PINS = {"epdbridge": "bcb20759f171", "EpdSettings.apk": "3a7773c566d8", "BookedKeyboard.apk": "66033a20157d",
                    "BookedReader.apk": "4567a906b0e0",   # 0.1.6 (2026-12-28): the names index only when asked for; was 700ee71440b0. 0.1.5 (2026-12-28): the theme follows the system until one is chosen; was 0e93ec4c2a9b. 0.1.4 (2026-12-27): the Libby job only while linked, on Wi-Fi; was 9004003255e5. 2026-11-18: Status Line Options rebuilt (was 4300cc186578).   # 2026-11-17b: the contents show a bookmark on the chapter holding it, Libby and local books (was d5370cc315f7). 2026-11-17: Libby contents list the chapters inside a file (The Curious Incident), chapter numbers told from numbered lists by their markup (was 2a1a57f86316). 2026-11-16: Libby covers fetched after linking, Jump to bookmark from the first look (was bd3e202a75fc). 2026-11-14: Libby footnotes, menu X, Text sheet X, menu paint then clean, shelf return + open end on the dark table, covers deep-cleaned row by row
                    "BookedNotes.apk": "459d75fd1129",   # 2026-11-14: dark notes, finished-stroke picture, undo/erase pictures; lasso pen-down fast update, dotted lasso icon
                    "BookedClock.apk": "d030a415f399",   # 2026-11-14: the themed (dock) icon without its box, as are E-Ink Settings, reader and notes

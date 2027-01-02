@@ -416,6 +416,17 @@ int main(void) {
         for (unsigned i = 0; i < sizeof cut / sizeof *cut; i++) n += audio_out_busy(cut[i], &out);
         CHECK("headphones that dropped mid-song: the closed output is not sound", n == 0); }
       CHECK("a video with sound plays: an output is out of standby", busy[1] > 0); }
+    /* the moving frames (2026-12-31): Dark's scroll, our Auto */
+    { enum { HD = 0, REGAL = 1, SPEED = 2, FAST = 3, AUTO = 4 };
+      CHECK("moving: a tap's wobble is no scroll, a travelled finger is", !mv_is_scroll(4, -20, 0, 1) && mv_is_scroll(0, -25, 0, 1) && mv_is_scroll(25, 0, 0, 0));
+      CHECK("moving: a swipe from an edge is a gesture, a list scrolled from the strip is not", !mv_is_scroll(0, 90, 1, 1) && !mv_is_scroll(90, 0, 3, 0) && mv_is_scroll(0, 90, 3, 1));
+      CHECK("moving: a scroll is painted as it moves in every mode", mv_live(HD, 1, 1, 1, 0) && mv_live(REGAL, 1, 1, 1, 0) && mv_live(SPEED, 1, 1, 1, 0) && mv_live(FAST, 1, 1, 1, 0) && mv_live(AUTO, 1, 1, 1, 0));
+      CHECK("moving: HD and Regal keep their drag switch, Auto has none", !mv_live(HD, 0, 1, 1, 0) && !mv_live(REGAL, 0, 1, 1, 0) && mv_live(AUTO, 0, 1, 1, 0));
+      CHECK("moving: with no finger only Speed and Fast, from the second frame, never typing", mv_live(SPEED, 1, 0, 2, 0) && mv_live(FAST, 1, 0, 2, 0) && !mv_live(SPEED, 1, 0, 1, 0) && !mv_live(SPEED, 1, 0, 9, 1) && !mv_live(REGAL, 1, 0, 9, 0) && !mv_live(AUTO, 1, 0, 9, 0));
+      CHECK("moving: the fling is the same scroll for 3 s after the lift", auto_scrolling(1, 1, 9000, 0) && auto_scrolling(1, 0, 9000, 6001) && !auto_scrolling(1, 0, 9000, 6000) && !auto_scrolling(1, 0, 9000, 0) && !auto_scrolling(0, 1, 9000, 0));
+      CHECK("moving: at rest a second after the lift and still, not before", auto_rested(0, 150, 1000, 1000) && !auto_rested(0, 149, 5000, 1000) && !auto_rested(0, 900, 999, 1000));
+      CHECK("moving: a finger held still waits half as long again", !auto_rested(1, 1499, 0, 1000) && auto_rested(1, 1500, 0, 1000));
+      CHECK("moving: the counted clean at ten, left alone, never at 0", auto_clean_due(10, 10, 5000, 5000) && !auto_clean_due(9, 10, 5000, 5000) && !auto_clean_due(10, 10, 4999, 5000) && !auto_clean_due(99, 0, 9000, 5000)); }
     printf("%d cases, %d failed\n", cases, fails);
     return fails ? 1 : 0;
 }
