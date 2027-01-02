@@ -6597,22 +6597,33 @@ static int gecko_pkg(const char *pkg) {
    SandboxedProcessService renderers, pages load). Kept in place here: the file is written or amended when it lacks
    the switch (other switches in it are kept), and debug_app is set only while it is empty, never over a
    developer's own choice. A stat per cycle; the shell only when the file changed, debug_app every 10 minutes. */
-static struct { ino_t ino; off_t size; struct timespec mt; int have; } jr_cl_seen;
+/* 2027-01-01 (the owner: "Brave not working again"): Chromium reads the file in /data/local/tmp only while USB debugging is
+   ON (CommandLineInitUtil.getDebugApp asks for ADB_ENABLED), and since 1.1.13 USB debugging stays off once it is switched
+   off. Without it, Chromium reads /data/local/chrome-command-line, for every browser and with no condition, so the switch
+   is kept there as well, labelled like the files in /data/local/tmp, which apps may read. Both are written at the start,
+   before any browser is opened: a browser installed later works at its first start. */
+static struct { ino_t ino; off_t size; struct timespec mt; int have; } jr_cl_seen[2];
 static double jr_dbg_at; static char jr_dbg_pkg[96];
-static void java_renderers_cmdline(const char *pkg) {
-    if (!pkg || !pkg[0] || !pkg_name_ok(pkg)) return;
-    const char *F = "/data/local/tmp/chrome-command-line";
-    struct stat st; int ok = stat(F, &st) == 0;
-    if (!ok || !jr_cl_seen.have || st.st_ino != jr_cl_seen.ino || st.st_size != jr_cl_seen.size ||
-        st.st_mtim.tv_sec != jr_cl_seen.mt.tv_sec || st.st_mtim.tv_nsec != jr_cl_seen.mt.tv_nsec) {
-        system("/system/bin/sh -c 'F=/data/local/tmp/chrome-command-line; T=JavalessRendererExperimentOn; "
-               "[ -s $F ] && /system/bin/grep -q $T $F && exit 0; "
-               "if [ ! -s $F ]; then echo \"_ --disable-features=$T\" > $F; "
+static void java_renderers_files(void) {
+    static const char *const P[2] = { "/data/local/tmp/chrome-command-line", "/data/local/chrome-command-line" };
+    for (int k = 0; k < 2; k++) {
+        struct stat st; int ok = stat(P[k], &st) == 0;
+        if (ok && jr_cl_seen[k].have && st.st_ino == jr_cl_seen[k].ino && st.st_size == jr_cl_seen[k].size &&
+            st.st_mtim.tv_sec == jr_cl_seen[k].mt.tv_sec && st.st_mtim.tv_nsec == jr_cl_seen[k].mt.tv_nsec) continue;
+        char cmd[1100];
+        snprintf(cmd, sizeof cmd, "/system/bin/sh -c 'F=%s; T=JavalessRendererExperimentOn; "
+               "if [ -s $F ] && /system/bin/grep -q $T $F; then :; "
+               "elif [ ! -s $F ]; then echo \"_ --disable-features=$T\" > $F; "
                "elif /system/bin/grep -q -e --disable-features= $F; then /system/bin/sed -i \"s|--disable-features=|--disable-features=$T,|\" $F; "
                "else /system/bin/sed -i \"1s|\\$| --disable-features=$T|\" $F; fi; /system/bin/chmod 644 $F; "
-               "echo \"epdbridge: chrome command line holds the java renderer switch\" > /dev/kmsg' >/dev/null 2>&1");
-        if (stat(F, &st) == 0) { jr_cl_seen.ino = st.st_ino; jr_cl_seen.size = st.st_size; jr_cl_seen.mt = st.st_mtim; jr_cl_seen.have = 1; }
+               "/system/bin/chcon u:object_r:shell_data_file:s0 $F; "
+               "echo \"epdbridge: $F holds the java renderer switch\" > /dev/kmsg' >/dev/null 2>&1", P[k]);
+        system(cmd);
+        if (stat(P[k], &st) == 0) { jr_cl_seen[k].ino = st.st_ino; jr_cl_seen[k].size = st.st_size; jr_cl_seen[k].mt = st.st_mtim; jr_cl_seen[k].have = 1; }
     }
+}
+static void java_renderers_debug_app(const char *pkg) {
+    if (!pkg || !pkg[0] || !pkg_name_ok(pkg)) return;
     double t = now();
     if (strcmp(jr_dbg_pkg, pkg) || jr_dbg_at <= 0 || t - jr_dbg_at > 600.0) {
         jr_dbg_at = t; snprintf(jr_dbg_pkg, sizeof jr_dbg_pkg, "%s", pkg);
@@ -6625,6 +6636,7 @@ static void java_renderers_cmdline(const char *pkg) {
 }
 static void java_renderers_tick(void) {
     if (!cfg_java_renderers[0]) return;
+    java_renderers_files();
     char list[512];
     if (!strcmp(cfg_java_renderers, "auto")) {
         chromium_scan();
@@ -6653,7 +6665,7 @@ static void java_renderers_tick(void) {
         system(cmd);
         if (stat(f, &st) == 0) jr_note(i, &st);   /* our own rewrite is not a change */
     }
-    java_renderers_cmdline(pick);
+    java_renderers_debug_app(pick);
 }
 static void *state_poller(void *a) {
     (void)a; int cyc = 0;

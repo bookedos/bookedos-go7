@@ -30,7 +30,7 @@ One release:
     draft-notes   list what changed since the previous release, for the notes to be written from
     approve       record the approval of those notes, in the approver's own words
     stage-test    put the candidate on a test site, signed with a test key, for the test device (serve, adb reverse)
-    record-test   record that this exact payload was installed on the test device and passed
+    record-test   record that this exact payload was installed on the test device and passed (or that the owner waived it)
     finalize      add it to a feed: refuses without an approval of the notes as they are now, a passing test of the
                   payload as it is now, or a build number the ledger already holds for other bytes
 
@@ -830,8 +830,10 @@ def record_test(channel_dir, build, device, result, detail=""):
     rec = load_record(channel_dir, build)
     if rec.get("finalized"):
         raise Refused(f"build {build} is already released")
-    if result not in ("pass", "fail"):
-        raise Refused("result must be pass or fail")
+    if result not in ("pass", "fail", "waived"):
+        raise Refused("result must be pass, fail or waived")
+    if result == "waived" and not detail.strip():
+        raise Refused("a waived test needs the owner's own words in --detail")
     bundle = os.path.join(release_dir(channel_dir, build), payload_name(rec))
     rec["test"] = {"device": device, "result": result, "detail": detail, "at": now(), "bundle_sha256": sha256_file(bundle)}
     save_record(channel_dir, build, rec)
@@ -1099,7 +1101,8 @@ def finalize(channel_dir, build, key, feed, date=None, ledger=None, min_build=0,
     test = rec.get("test")
     if not test:
         raise Refused("no device test is recorded: install this bundle on the test device, then run record-test")
-    if test["result"] != "pass":
+    # waived (2027-01-01): never run on a device, and released so on the owner's own word, which the record keeps
+    if test["result"] != "pass" and not (test["result"] == "waived" and (test.get("detail") or "").strip()):
         raise Refused("the recorded device test did not pass")
     if test["bundle_sha256"] != have:
         raise Refused("the bundle changed after the device test: test this bundle, then record-test again")
@@ -1803,7 +1806,7 @@ def main(argv=None):
     s = common(sub.add_parser("draft-notes")); s.add_argument("--repo")
     s = common(sub.add_parser("approve")); s.add_argument("--text", required=True); s.add_argument("--by", default="owner")
     s = common(sub.add_parser("record-test")); s.add_argument("--device", required=True)
-    s.add_argument("--result", required=True, choices=["pass", "fail"]); s.add_argument("--detail", default="")
+    s.add_argument("--result", required=True, choices=["pass", "fail", "waived"]); s.add_argument("--detail", default="")
     s = common(sub.add_parser("finalize")); s.add_argument("--key", required=True); s.add_argument("--feed", required=True); s.add_argument("--date")
     s.add_argument("--min-build", type=int, default=0); s.add_argument("--ledger", default=LEDGER)
     s = common(sub.add_parser("stage-test")); s.add_argument("--key", required=True); s.add_argument("--feed"); s.add_argument("--date")
