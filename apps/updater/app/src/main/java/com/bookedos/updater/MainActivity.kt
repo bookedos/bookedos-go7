@@ -16,9 +16,9 @@ import com.bookedos.ui.Ui
 
 /**
  * Settings > System > System update, in the BookedOS house style:
- * a header with the system pages' back arrow, then one of three pages: System update, Update history, and a past
- * release's notes. The arrow and the back gesture take the same path: notes to history, history to System update,
- * System update back to where it was opened from (Settings or the Quick Panel). Going back never touches the update:
+ * a header with the system pages' back arrow, then one of three pages: System update, Past updates, and What's new (the
+ * offered update's notes or a past one's). The arrow and the back gesture take the same path: the notes to the page they
+ * were opened from, Past updates to System update, System update back to where it was opened from (Settings or the Quick Panel). Going back never touches the update:
  * the work belongs to [Work], not to this page.
  *
  * Ink on paper, no motion, nothing shown for a moment and taken away again (no dialogs, no toasts).
@@ -34,7 +34,9 @@ class MainActivity : Activity() {
     lateinit var notesPage: NotesPage; private set
     private lateinit var region: DaemonRegion
     var page = Page.MAIN; private set
-    private var notesOf: HistoryLine? = null
+    /** What the What's new page shows, and the page it was opened from (and goes back to). */
+    private var notesOf: Notes? = null
+    private var notesFrom = Page.MAIN
     private var shown = false
     private var lastHeading: String? = null
     private var lastLines: List<String>? = null
@@ -47,8 +49,8 @@ class MainActivity : Activity() {
         updates = Work.init(this)
         header = HeaderView(this)
         frame = FrameLayout(this).apply { layoutParams = Ui.fill() }
-        main = MainPage(this, onAction = ::act, onHistory = { open(Page.HISTORY) }, onFeed = { Work.selectFeed(it) })
-        history = HistoryPage(this) { h -> notesOf = h; open(Page.NOTES) }
+        main = MainPage(this, onAction = ::act, onHistory = { open(Page.HISTORY) }, onNotes = { openNotes(offeredNotes(state()), Page.MAIN) })
+        history = HistoryPage(this) { h -> openNotes(pastNotes(h), Page.HISTORY) }
         notesPage = NotesPage(this)
         for (v in listOf(main, history, notesPage)) frame.addView(v, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         val root = Ui.vertical(this).apply {
@@ -63,11 +65,13 @@ class MainActivity : Activity() {
         onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back)
         // where the person was, after a change of font size or Dark theme
         savedInstanceState?.let { s ->
-            val h = s.getString("notes_name")
-            val wanted = runCatching { Page.valueOf(s.getString("page") ?: "MAIN") }.getOrDefault(Page.MAIN)
-            page = wanted
-            if (wanted == Page.NOTES) notesOf = PageState.history(updates.status(), java.util.Locale.getDefault()).firstOrNull { it.name == h && it.notes != null }
-            if (page == Page.NOTES && notesOf == null) page = Page.HISTORY
+            page = runCatching { Page.valueOf(s.getString("page") ?: "MAIN") }.getOrDefault(Page.MAIN)
+            if (page == Page.NOTES) {
+                notesFrom = if (s.getBoolean("notes_past")) Page.HISTORY else Page.MAIN
+                val now = state()
+                notesOf = if (notesFrom == Page.MAIN) offeredNotes(now) else now.history.mapNotNull { pastNotes(it) }.firstOrNull { it.name == s.getString("notes_name") && it.line == s.getString("notes_line") }
+                if (notesOf == null) page = notesFrom
+            }
         }
         CheckJob.schedule(this)
         show()
@@ -77,6 +81,8 @@ class MainActivity : Activity() {
         super.onSaveInstanceState(outState)
         outState.putString("page", page.name)
         outState.putString("notes_name", notesOf?.name)
+        outState.putString("notes_line", notesOf?.line)
+        outState.putBoolean("notes_past", notesFrom == Page.HISTORY)
     }
 
     override fun onResume() {
@@ -102,10 +108,14 @@ class MainActivity : Activity() {
 
     private fun open(p: Page) { page = p; show() }
 
+    private fun openNotes(n: Notes?, from: Page) { if (n != null) { notesOf = n; notesFrom = from; open(Page.NOTES) } }
+    private fun offeredNotes(s: PageState): Notes? = s.notes?.let { Notes(s.notesName ?: "BookedOS", s.notesLine ?: "", it) }
+    private fun pastNotes(h: HistoryLine): Notes? = h.notes?.let { Notes("BookedOS ${h.name}", "${h.result}, ${h.date}", it) }
+
     /** The arrow and the back gesture: one path, and never a request to the engine. */
     fun navigateBack() {
         when (page) {
-            Page.NOTES -> open(Page.HISTORY)
+            Page.NOTES -> open(notesFrom)
             Page.HISTORY -> open(Page.MAIN)
             Page.MAIN -> finish()
         }
@@ -117,8 +127,8 @@ class MainActivity : Activity() {
         notesPage.visibility = if (page == Page.NOTES) View.VISIBLE else View.GONE
         when (page) {
             Page.MAIN -> { header.setTitle("System update"); header.setNavigation("Back") { navigateBack() } }
-            Page.HISTORY -> { header.setTitle("Update history"); header.setNavigation("Back to System update") { navigateBack() } }
-            Page.NOTES -> { header.setTitle("Release notes"); header.setNavigation("Back to Update history") { navigateBack() } }
+            Page.HISTORY -> { header.setTitle("Past updates"); header.setNavigation("Back to System update") { navigateBack() } }
+            Page.NOTES -> { header.setTitle("What's new"); header.setNavigation(if (notesFrom == Page.HISTORY) "Back to Past updates" else "Back to System update") { navigateBack() } }
         }
         notesOf?.let { if (page == Page.NOTES) notesPage.bind(it) }
         render()
@@ -140,19 +150,19 @@ class MainActivity : Activity() {
             offeredName = offered?.name, offeredSize = offered?.size ?: 0, offeredNotes = offered?.notes,
             phase = Work.phase, percent = Work.percent, workingOn = Work.workingOn,
             message = Work.message, checkedAt = updates.checkedAt,
-            feeds = channel?.feeds ?: emptyList(), feed = updates.feed(channel), minutesLeft = Work.minutesLeft,
+            minutesLeft = Work.minutesLeft,
         ))
     }
 
     private fun render() {
         val s = state()
         main.bind(s)
-        history.bind(s.history)
+        history.bind(s)
         // the percent and the time left change by themselves: ask the daemon for those lines' boxes (no flash, no full refresh)
         val busy = Work.busy
         // the screen stays on while the page shows an update going in; the power button and the cover still turn it off
         if (busy) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        if (busy && lastHeading != null && lastHeading != s.heading) main.heading.post { region.region(main.heading) }
+        if (busy && lastHeading != null && lastHeading != s.heading) main.heading.post { region.region(main.heading); region.region(main.bar) }
         if (busy && lastLines != null && lastLines != s.lines) main.lines.post { region.region(main.lines) }
         lastHeading = s.heading; lastLines = s.lines
         if ((updates.status()?.get("state") as? String) == "confirming") Work.askAgainLater { shown }
@@ -171,7 +181,7 @@ class MainActivity : Activity() {
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (keyCode == KeyEvent.KEYCODE_PAGE_UP || keyCode == KeyEvent.KEYCODE_PAGE_DOWN) {
             val used = when (page) {
-                Page.MAIN -> main.notes.onPageKey(keyCode)
+                Page.MAIN -> false
                 Page.HISTORY -> history.list.onPageKey(keyCode)
                 Page.NOTES -> notesPage.notes.onPageKey(keyCode)
             }

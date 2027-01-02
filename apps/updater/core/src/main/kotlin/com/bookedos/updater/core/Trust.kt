@@ -125,7 +125,7 @@ object Trust {
         floors: Floors, nowMs: Long, expectedFeed: String? = null, baked: ByteArray? = null,
     ): Verified {
         if (!identity.v2) throw Untrusted("This device's version file has no update identity")
-        if (!channel.fits(identity)) throw Untrusted("The update channel does not belong to this device")
+        if (!channel.fits(identity)) throw Untrusted("The update address is not for this device")
         if (roots.isEmpty()) throw Untrusted("No update key is on this device")
         val rootVerifier = Verifier(roots)
         val clock = clockSet(nowMs, identity.build)
@@ -144,7 +144,7 @@ object Trust {
         val signer = try { doc.feedVerifier().open(e) } catch (_: SecurityException) { throw Untrusted("The update list is not signed by a key this device trusts") }
         val feed = try { Feed.parse(e.signed) } catch (_: JsonException) { throw Untrusted("The update list cannot be read") }
         if (feed.deviceId != identity.deviceId || feed.variant != identity.variant) throw Untrusted("The update list is for another device")
-        if (feed.feed !in channel.feeds || (expectedFeed != null && feed.feed != expectedFeed)) throw Untrusted("The update list is for another channel")
+        if (feed.feed !in channel.feeds || (expectedFeed != null && feed.feed != expectedFeed)) throw Untrusted("The update list is not the one for this device")
         val scope = Floors.scope(identity, feed.feed, channel.dev)
         if (feed.serial < floors.feed(scope)) throw Untrusted("The update list is older than the last one this device accepted")
         if (clock && nowMs >= feed.expiresMs) throw Untrusted("The update list has expired")

@@ -3,7 +3,7 @@
 ## On the device
 
 Settings > System > System updates. The device checks once a day on Wi-Fi when the battery is above 30% or it is
-charging, and the Quick Panel shows a line when an update is ready. Choose **Stable** (the default) or **Beta**.
+charging, and the Quick Panel shows a line when an update is ready. Every device gets the same updates.
 
 Small updates replace only the parts that changed. Full system updates are written to the device's spare system
 copy while you keep using it, then the device restarts into the new one. If the new system fails to start twice,

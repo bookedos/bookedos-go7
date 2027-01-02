@@ -50,13 +50,13 @@ class TrustTest {
     @Test
     fun aWrongFeedVariantOrChannelIsRefused() {
         val beta = Kit.envelope(Kit.feed(Kit.BETA, 1, listOf(p1)), k.rel1)
-        refused("another channel") { check(k.first, beta, expected = Kit.STABLE) }                      // asked for Stable, got Beta
-        refused("another channel") { check(k.first, Kit.envelope(Kit.feed("go7-lineage-nightly", 1, listOf(p1)), k.rel1)) }
+        refused("not the one for this device") { check(k.first, beta, expected = Kit.STABLE) }                      // asked for Stable, got Beta
+        refused("not the one for this device") { check(k.first, Kit.envelope(Kit.feed("go7-lineage-nightly", 1, listOf(p1)), k.rel1)) }
         // a correctly signed feed for the other Go 7 variant
         refused("another device") { check(k.first, Kit.envelope(Kit.feed(Kit.STABLE, 1, listOf(p1), variant = "google"), k.rel1)) }
         refused("another device") { check(k.first, Kit.envelope(Kit.feed(Kit.STABLE, 1, listOf(p1), deviceId = "palma"), k.rel1)) }
         refused("no update identity") { check(k.first, beta, v = id.copy(deviceId = null)) }
-        refused("does not belong") { check(k.first, beta, v = id.copy(channelFamily = "go7-google")) }
+        refused("is not for this device") { check(k.first, beta, v = id.copy(channelFamily = "go7-google")) }
     }
 
     @Test

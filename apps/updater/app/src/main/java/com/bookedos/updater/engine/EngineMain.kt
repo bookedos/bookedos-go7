@@ -121,6 +121,9 @@ object EngineMain {
     }
 
     private fun boot(engine: Engine) {
+        // the status on disk is from before the restart ("restart to finish") and the check below takes a while: say
+        // "confirming" first, so nothing shows the old word meanwhile (core Engine.status, 2027-01-02)
+        publish(engine)
         val result = engine.boot({ healthy() }, hold = File(DEV, "hold-ok").exists())
         log("boot: ${result.after}, state ${engine.status()["state"]}, version ${engine.version()?.name}, last ${engine.history().lastOrNull()?.let { "${it["result"]} ${it["name"]}" }}")
         // an install a restart cut off is answered here, and its last percent goes: its request file is long gone
@@ -399,7 +402,7 @@ object EngineMain {
     }
 
     /**
-     * The image's channel (channel.json: the Stable and Beta feeds). The development override (dev/channel.json, which
+     * The image's channel (channel.json: the one update list). The development override (dev/channel.json, which
      * only root can write: any address, a test root key) comes first, but only while the persistent rooted debugging
      * setting is on (DevSwitch), whether or not adbd runs as root at that moment; with it off the override is ignored.
      */

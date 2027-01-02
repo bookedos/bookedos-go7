@@ -118,13 +118,6 @@ object Work {
         }.start()
     }
 
-    /** Stable or Beta, picked on the page. Not while a check, download or install is under way. */
-    fun selectFeed(name: String) {
-        if (phase != Phase.IDLE || marker != null) return
-        updates.selectFeed(name)
-        offered = null; message = null; changed()
-    }
-
     fun restart() {
         if (marker != null) return
         val pending = updates.status()?.get("pending") as? Map<*, *>

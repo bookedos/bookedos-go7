@@ -1,6 +1,6 @@
 # BookedOS 1.1.15 for the Boox Go 7
 
-Build 2027010101, LineageOS 24 base (Android 17), no Google. Installer 3.26. Also an update over the air on Stable.
+Build 2027010101, LineageOS 24 base (Android 17), no Google. Installer 3.26. Also an update over the air.
 
 Installer 3.26 is installer 3.25 with this version inside; nothing else in it changed.
 This kit passed its automatic tests, but has not been installed on a real Go 7 itself. Installer 3.25 was, and this

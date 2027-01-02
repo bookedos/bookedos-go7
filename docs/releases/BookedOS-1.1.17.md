@@ -1,6 +1,6 @@
 # BookedOS 1.1.17 for the Boox Go 7
 
-Build 2027010201, LineageOS 24 base (Android 17), no Google. An update over the air on Stable: a small one from 1.1.16, the full one
+Build 2027010201, LineageOS 24 base (Android 17), no Google. An update over the air: a small one from 1.1.16, the full one
 from any older version.
 
 ## Reading
@@ -16,4 +16,4 @@ from any older version.
 Everything in [1.1.16](BookedOS-1.1.16.md). Coming from 1.1.12 or older, read the notes of [1.1.13](BookedOS-1.1.13.md)
 first: second users, Private Space, work profiles and Seedvault are gone since then.
 
-This version passed its automatic tests, but has not been installed on a real Go 7 yet.
+This version passed its automatic tests. It was first installed on a real Go 7 after its release, as the small update.

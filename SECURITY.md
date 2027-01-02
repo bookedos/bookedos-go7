@@ -13,7 +13,7 @@ release notes if you wish.
 
 ## Supported releases
 
-Security fixes go to the latest release on the Stable channel. Devices on Stable receive them automatically.
+Security fixes go to the latest release, and every device gets them as an ordinary update.
 
 ## How updates are protected
 

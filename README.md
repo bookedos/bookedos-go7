@@ -51,7 +51,7 @@ Calculator, Clock and Blocker are the apps' own screen renders at the Go 7's siz
   <tr>
     <td align="center"><img src="docs/images/browser.png" width="260" alt="Browser: an outlined address box and an ink rule under the bar"><br><sub>Browser</sub></td>
     <td align="center"><img src="docs/images/app-stores.png" width="260" alt="App stores & microG: choose what to install"><br><sub>App stores & microG</sub></td>
-    <td align="center"><img src="docs/images/system-update.png" width="260" alt="System update: up to date, Stable and Beta channels"><br><sub>System update</sub></td>
+    <td align="center"><img src="docs/images/system-update.png" width="260" alt="System update: up to date, with Check for updates and Past updates"><br><sub>System update</sub></td>
   </tr>
   <tr>
     <td align="center"><img src="docs/images/weather-now.png" width="260" alt="Weather, Now: temperature, conditions, the next hours and details"><br><sub>Weather, Now</sub></td>

@@ -10,26 +10,25 @@ import android.net.Uri
  * that was undone; empty when there is nothing. The Quick Panel shows it as a row (2026-11-05: the panel has
  * no notification list, so an update only showed as an icon in the status bar).
  *
- * The line is the updater's own (com.bookedos.updater, NoticeProvider). The last answer is kept, so the row is there
- * or not as the panel opens, and the updater is asked again behind it.
+ * The line is the updater's own (com.bookedos.updater, NoticeProvider). The last answer is kept in memory, so the row is
+ * there or not as the panel opens, and the updater is asked again behind it. Never on disk: a restart is what finishes an
+ * update, and an answer from before it is wrong after it (2027-01-02: the panel still said "BookedOS 1.1.17 is available"
+ * the first time it was opened on 1.1.17).
  */
 object UpdateNotice {
     private const val UPDATER = "com.bookedos.updater"
-    private val SOURCE: Uri = Uri.parse("content://$UPDATER.notice")
-    private const val PREFS = "update_notice"
-    private const val KEY = "text"
+    private val SOURCE: Uri get() = Uri.parse("content://$UPDATER.notice")
+    @Volatile private var kept = ""
 
-    private fun prefs(ctx: Context) = ctx.createDeviceProtectedStorageContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-
-    /** What the updater said the last time it was asked. */
-    fun last(ctx: Context): String = prefs(ctx).getString(KEY, "") ?: ""
+    /** What the updater said the last time it was asked since this process started; empty before that. */
+    fun last(): String = kept
 
     /** Asks the updater, which is another process: never on the main thread. Keeps the answer and returns it. */
     fun ask(ctx: Context): String {
         val text = try {
             ctx.contentResolver.call(SOURCE, "notice", null, null)?.getString("text")?.lineSequence()?.firstOrNull()?.trim()?.take(80) ?: ""
         } catch (_: Exception) { "" }                       // no updater on this system: nothing to tell
-        if (text != last(ctx)) prefs(ctx).edit().putString(KEY, text).apply()
+        kept = text
         return text
     }
 

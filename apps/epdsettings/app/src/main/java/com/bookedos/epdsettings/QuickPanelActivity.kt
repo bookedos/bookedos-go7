@@ -539,7 +539,7 @@ class QuickPanelActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
             setOnClickListener { UpdateNotice.open(this@QuickPanelActivity); finish() }
         }.also { page.addView(it) }
-        paintNotice(UpdateNotice.last(this))
+        paintNotice(UpdateNotice.last())
         val items = PanelLayout.load(this)
         hasAppTiles = items.any { it.startsWith(PanelLayout.APP_TILE) }
         if (landscape) {

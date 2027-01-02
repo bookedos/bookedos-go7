@@ -111,7 +111,7 @@ class Engine(
     fun install(keysSrc: Source, feedSrc: Source, payloadSrc: Source) = install(keysSrc, feedSrc) { payloadSrc }
 
     private fun verify(keysSrc: Source, feedSrc: Source, was: Version): Verified {
-        val ch = channel ?: throw Refused("No update channel is set on this device")
+        val ch = channel ?: throw Refused("Updates are not set up on this device")
         if (roots.isEmpty()) throw Refused("No update key is on this device")
         val keys = bounded(keysSrc, Envelope.MAX, "key list")
         val feed = bounded(feedSrc, Envelope.MAX, "update list")

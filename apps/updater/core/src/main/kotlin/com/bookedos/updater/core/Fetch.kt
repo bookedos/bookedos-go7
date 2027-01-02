@@ -156,7 +156,7 @@ class UpdateCheck(
     fun run(version: Version, hasSpare: Boolean, feed: String, floors: Floors): Found {
         if (roots.isEmpty()) throw Fetch.Failed("No update key is on this device")
         if (!version.v2) throw Fetch.Failed("This device's version file has no update identity")
-        if (feed !in channel.feeds) throw Fetch.Failed("The update list is for another channel")
+        if (feed !in channel.feeds) throw Fetch.Failed("The update list is not the one for this device")
         val keys = Fetch.bytes(channel.keysUrl(), Envelope.MAX.toInt())
         val feedBytes = Fetch.bytes(channel.feedUrl(version, feed), Envelope.MAX.toInt())
         val v = try { Trust.check(keys, feedBytes, roots, version, channel, floors, nowMs(), feed, bakedKeys) }

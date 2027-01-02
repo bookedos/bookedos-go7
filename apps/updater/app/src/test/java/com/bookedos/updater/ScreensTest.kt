@@ -48,7 +48,7 @@ class ScreensTest {
 
     private val installedNow = mapOf("schema" to 2L, "name" to "0.0.2", "build" to 2026111501L, "base" to "a17-20261115-0738", "device" to "Go7",
         "device_id" to "go7", "variant" to "lineage", "channel_family" to "go7-lineage")
-    private val live = Channel("https://ota.bookedos.dev/v2", listOf("go7-lineage-stable", "go7-lineage-beta"), "go7-lineage-stable").map()
+    private val live = Channel("https://ota.bookedos.dev/v2", listOf("go7-lineage-stable"), "go7-lineage-stable").map()
     private val test = Channel("http://127.0.0.1:8765/v2", listOf("go7-lineage-test"), "go7-lineage-test", dev = true, key = "PEM").map()
     private val history = listOf(
         mapOf("name" to "0.0.1", "at" to "2026-11-14T10:00:00Z", "result" to "interrupted"),
@@ -96,7 +96,11 @@ class ScreensTest {
         assertEquals("$name has colour pixels", 0, coloured)
         val d = a.resources.displayMetrics.density
         val screen = Rect(0, 0, root.width, root.height)
+        var filled = 0
         for (v in views(root).filter { it.isShown }) {
+            if (v.isClickable && v.isSelected) filled++
+            val said = ((v as? TextView)?.text ?: "").toString() + (v.contentDescription ?: "")
+            assertTrue("$name says '$said'", !Regex("stable|beta|patch", RegexOption.IGNORE_CASE).containsMatchIn(said))
             val r = Rect(); v.getGlobalVisibleRect(r)
             if (v.isClickable) {
                 assertTrue("$name: '${v.contentDescription}' is ${v.height / d} dp high", v.height >= (48 * d).toInt() - 1)
@@ -108,7 +112,10 @@ class ScreensTest {
                 assertTrue("$name: text taller than its view: '${v.text.take(40)}'", l.height <= v.height - v.paddingTop - v.paddingBottom + 2)
             }
         }
+        assertTrue("$name has $filled filled buttons", filled <= 1)
     }
+
+    private fun tap(a: MainActivity, what: String) { views(a.window.decorView).first { it.contentDescription == what && it.isShown }.performClick(); idle() }
 
     private fun all(prefix: String) {
         status(channel = null); var c = start(); shoot(c.get(), "$prefix-01-no-channel"); c.pause().stop().destroy()
@@ -117,41 +124,41 @@ class ScreensTest {
         Work.setForTest(Phase.CHECKING); shoot(c.get(), "$prefix-04-checking")
         Work.setForTest(Phase.IDLE, offered = shortNotes); shoot(c.get(), "$prefix-05-available")
         Work.setForTest(Phase.IDLE, offered = release); shoot(c.get(), "$prefix-06-available-long-notes")
-        val notes = c.get().main.notes
+        tap(c.get(), "What's new"); shoot(c.get(), "$prefix-07-whats-new")
+        val notes = c.get().notesPage.notes
         assertTrue("long notes page", notes.pageCount > 1)
         assertEquals("every character is on some page", notes.allText().toString(), (0 until notes.pageCount).joinToString("") { notes.pageText(it) })
-        notes.turn(1); shoot(c.get(), "$prefix-07-available-notes-page-2")
+        notes.turn(1); shoot(c.get(), "$prefix-07b-whats-new-page-2")
+        tap(c.get(), "Back to System update"); assertEquals(MainActivity.Page.MAIN, c.get().page)
         Work.setForTest(Phase.DOWNLOADING, percent = 40, offered = release); shoot(c.get(), "$prefix-08-downloading")
         Work.setForTest(Phase.INSTALLING, offered = release); shoot(c.get(), "$prefix-09-installing")
         Work.setForTest(Phase.INSTALLING, percent = 45, minutesLeft = 12, offered = release); shoot(c.get(), "$prefix-09b-installing-45")
-        Work.setForTest(Phase.IDLE, offered = shortNotes, message = "Charge to 30% or plug in, then install."); shoot(c.get(), "$prefix-10-error")
+        Work.setForTest(Phase.IDLE, offered = shortNotes, message = "Charge to 30% or plug in, then install."); shoot(c.get(), "$prefix-10-error-charge")
+        Work.setForTest(Phase.IDLE, message = "The update server could not be reached"); shoot(c.get(), "$prefix-10b-error-connection")
+        Work.setForTest(Phase.IDLE, offered = shortNotes, message = "The downloaded update does not match the update list"); shoot(c.get(), "$prefix-10c-error-other")
         c.pause().stop().destroy()
         status("state" to "restart", "pending" to mapOf("name" to "0.0.3", "build" to 2026111601L, "notes" to shortNotes.notes)); c = start()
         assertEquals("an old error goes when the engine's state moves on", null, c.get().state().error)
         shoot(c.get(), "$prefix-11-ready")
         Work.setForTest(Phase.RESTARTING); shoot(c.get(), "$prefix-12-restarting"); c.pause().stop().destroy()
-        status("state" to "confirming", "pending" to mapOf("name" to "0.0.3", "build" to 2026111601L)); c = start(); shoot(c.get(), "$prefix-13-confirming"); c.pause().stop().destroy()
+        Work.resetForTest()                                              // the restart set by hand above
+        status("state" to "confirming", "pending" to mapOf("name" to "0.0.3", "build" to 2026111601L)); c = start(); assertEquals("Finishing the update", c.get().state().heading); shoot(c.get(), "$prefix-13-confirming"); c.pause().stop().destroy()
         status("rolled_back" to mapOf("name" to "0.0.3", "reason" to "not well", "build" to 2026111601L), "history" to history); c = start(); shoot(c.get(), "$prefix-14-rolled-back"); c.pause().stop().destroy()
         status("rolled_back" to mapOf("name" to "0.0.3", "reason" to "interrupted"), "history" to history); c = start(); shoot(c.get(), "$prefix-15-interrupted"); c.pause().stop().destroy()
         status("history" to history, channel = test); checked(1_763_300_000_000); c = start(); shoot(c.get(), "$prefix-16-test-channel")
-        views(c.get().window.decorView).first { it.contentDescription == "History" && it.isShown }.performClick(); idle()
+        tap(c.get(), "Past updates")
         shoot(c.get(), "$prefix-17-history")
-        views(c.get().window.decorView).first { it.contentDescription == "Release notes" && it.isShown }.performClick(); idle()
+        tap(c.get(), "What's new in BookedOS 0.0.2")
         shoot(c.get(), "$prefix-18-release-notes")
         c.pause().stop().destroy()
         status(); checked(1); c = start()
-        views(c.get().window.decorView).first { it.contentDescription == "History" && it.isShown }.performClick(); shoot(c.get(), "$prefix-19-history-empty")
+        tap(c.get(), "Past updates"); shoot(c.get(), "$prefix-19-history-empty")
         c.pause().stop().destroy()
-        // Stable or Beta: a tap on Beta picks it, Beta is then the chosen (filled) one, and the old check is dropped
-        Work.resetForTest()                                              // the screens above left a phase set by hand
-        status(); checked(1_763_300_000_000); c = start()
-        assertEquals(listOf("Stable", "Beta"), c.get().state().feeds.map { it.label })
-        assertTrue(c.get().state().feeds.first().selected)
-        views(c.get().window.decorView).first { it.contentDescription == "Beta" && it.isShown }.performClick(); idle()
-        assertEquals("go7-lineage-beta", c.get().state().feeds.single { it.selected }.name)
-        assertEquals("Not checked yet", c.get().state().heading)
-        shoot(c.get(), "$prefix-21-beta")
-        c.pause().stop().destroy()
+        // one kind of update (2027-01-02): a Beta picked before counts for nothing, and no screen names one
+        Work.resetForTest()
+        ctx.createDeviceProtectedStorageContext().getSharedPreferences("updates", Context.MODE_PRIVATE).edit().putString("feed", "go7-lineage-beta").commit()
+        val u = Updates(ctx)
+        assertEquals("go7-lineage-stable", u.feed(u.channel(u.status())))
         ctx.createDeviceProtectedStorageContext().getSharedPreferences("updates", Context.MODE_PRIVATE).edit().remove("feed").commit()
     }
 
@@ -159,16 +166,22 @@ class ScreensTest {
     @Test @Config(sdk = [35], qualifiers = "w595dp-h790dp-port-night-340dpi") fun dark() = all("dark")
     @Test @Config(sdk = [35], qualifiers = "w595dp-h790dp-port-night-340dpi", fontScale = 1.3f) fun largeFont() = all("large")
 
+    /** The picture for the website and the README: a device that is up to date. */
+    @Test @Config(sdk = [35], qualifiers = "w595dp-h790dp-port-340dpi") fun publicPicture() {
+        status("installed" to installedNow + mapOf("name" to "1.1.18", "build" to 2027010203L)); checked(System.currentTimeMillis())
+        val c = start(); shoot(c.get(), "public-system-update"); c.pause().stop().destroy()
+    }
+
     /** The arrow and back walk notes, history, page, then close; nothing is asked of the engine on the way. */
     @Test @Config(sdk = [35], qualifiers = "w595dp-h790dp-port-night-340dpi") fun backPath() {
         status("history" to history); checked(1)
         val c = start(); val a = c.get()
         val requests = File(files, "requests")
         requests.listFiles()?.forEach { it.delete() }
-        views(a.window.decorView).first { it.contentDescription == "History" && it.isShown }.performClick(); idle()
-        views(a.window.decorView).first { it.contentDescription == "Release notes" && it.isShown }.performClick(); idle()
+        tap(a, "Past updates")
+        tap(a, "What's new in BookedOS 0.0.2")
         assertEquals(MainActivity.Page.NOTES, a.page)
-        views(a.window.decorView).first { it.contentDescription == "Back to Update history" && it.isShown }.performClick(); idle()
+        tap(a, "Back to Past updates")
         assertEquals(MainActivity.Page.HISTORY, a.page)
         a.navigateBack(); idle()
         assertEquals(MainActivity.Page.MAIN, a.page)
@@ -183,17 +196,17 @@ class ScreensTest {
         status(); checked(1)
         Pending.write(File(files, "pending.json"), Marker("x1", Marker.INSTALL, System.currentTimeMillis(), "0.0.3"))
         val c = start(); val a = c.get()
-        assertEquals("Installing BookedOS 0.0.3", a.state().heading)
+        assertEquals("Installing", a.state().heading)
         assertEquals(null, a.state().action)
         shoot(a, "dark-20-installing-after-restart-of-app")
         // the engine says how far it is; another request's numbers are not this install's
         File(files, "progress.json").writeText("""{"id":"other","percent":80,"minutes_left":1}""")
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
-        assertEquals("Installing BookedOS 0.0.3", a.state().heading)
+        assertEquals("Installing", a.state().heading)
         File(files, "progress.json").writeText("""{"id":"x1","percent":32,"minutes_left":17}""")
         shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
         assertEquals("Installing 30%", a.state().heading)
-        assertEquals("About 17 minutes left. Keep the device on.", a.state().lines.last())
+        assertEquals("About 17 minutes left.", a.state().lines.first())
         File(files, "progress.json").delete()
         // the engine finishes: state restart, and the daily job's answer named in handled
         status("state" to "restart", "pending" to mapOf("name" to "0.0.3", "notes" to "- New"), "handled" to "daily")

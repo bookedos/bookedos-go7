@@ -55,9 +55,8 @@ data class Version(
 
 /**
  * Where this device gets its updates. The image bakes [url] (https://ota.bookedos.dev/v2), the feeds it may follow
- * (Stable and Beta, [feeds]) and the one used until the person picks another ([defaultFeed]); System updates offers a
- * choice between those baked feeds only. [dev] marks the development override (any address, a test root [key]),
- * which only root can write and the engine honours only while rooted debugging is on (DevSwitch).
+ * ([feeds]) and the one it does ([defaultFeed]). Since 2027-01-02 the image bakes one, and nobody is asked to pick.
+ * [dev] marks the development override (any address, a test root [key]), which only root can write and the engine honours only while rooted debugging is on (DevSwitch).
  *
  * Layout: <url>/keys.json, <url>/<device_id>/<variant>/<feed>.json, payloads relative to the feed's folder.
  */

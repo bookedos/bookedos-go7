@@ -15,7 +15,7 @@ The no-Google release (image 1.0.1 and later, the one enrolled in updates):
     python3 scripts/gsi/patch-aosp17.py <lineage system.img> --version 1.0.1 --build N --release \
         --root-key-pub <root-1.pub.pem> --keys-json <the first key list, from bookedos_release.py keys-init>
 
-writes the v2 identity (version.json), channel.json (Stable and Beta at https://ota.bookedos.dev/v2/go7/lineage),
+writes the v2 identity (version.json), channel.json (the one update list, at https://ota.bookedos.dev/v2/go7/lineage),
 keys/root-1.pem and keys.json into /system/etc/bookedos, refuses test keys, and names the output from the identity:
 downloads/gsi/release/go7-bookedos-1.0.1/go7-bookedos-1.0.1-system.img (tools/release/release_names.py).
 
@@ -154,11 +154,14 @@ BOOKED_APPS = ((READER_APK, "BookedReader"), (NOTES_APK, "BookedNotes"), (KEYBOA
 # long is left (the engine leaves progress.json for it); was 1.4.7 74c51a4f4a39
 # 1.4.9 (2026-12-28): the check after a fresh install waits for setup behind "Allow USB debugging?" (Health firstStart).
 # 1.4.10 (2027-01-01): an update goes on with the screen off (KeepGoing, Awake); was 1.4.9 8f9e19c2f86a
-UPDATER_APK = f"{BASE}/apps/updater/dist/bookedupdater-1.4.10.apk"
+# 1.4.11 (2027-01-02): the status says "confirming" from the start of the check after a restart; was 1.4.10 952b17b0ff80
+# 1.4.12 (2027-01-02, the owner: "a visual hot mess", "no more betas, stables"): the new System update page, one list for
+# everybody; was 1.4.11 b6ba28082aed (in no release)
+UPDATER_APK = f"{BASE}/apps/updater/dist/bookedupdater-1.4.12.apk"
 # 1.2.0 was 5da143b8: (system updates, module guard,
 # Settings' Google Play system update row), on the unit since 17.0.10; the 1.0 the June rebake had (d068f88e) is
 # superseded (2026-11-11); the frozen 1.0 in the rebake folder keeps its own pin in PINNED
-UPDATER_PIN = "952b17b0ff80"
+UPDATER_PIN = "7f20cfcfa806"
 UPDATER_SYS = f"{BASE}/apps/updater/system"
 EARLYGUARD = f"{UPDATER_SYS}/earlyguard/bookedos-earlyguard"     # static, built by tools/gsi/build-earlyguard.sh
 BOOXCHARGER_SH = f"{BASE}/tools/epdbridge/booxcharger.sh"            # off-mode charging frame, called by booxboot.rc
@@ -292,7 +295,8 @@ VIRT_APEX_CP4A_SHA = "2fea355506e63632"
 # 2026-12-28c: the ten fixes of 1.1.14 (daemon poller retry, E-Ink Settings 0.1.25, Reader 0.1.6)
 # 2027-01-01: 1.1.15, the display service with faster scrolling and the hold for updates
 # 2027-01-01b: 1.1.16, the browser switch is read with USB debugging off too (/data/local/chrome-command-line)
-CP4A_INPUTS = f"{BASE}/downloads/gsi/cp4a-inputs-20270101b"
+# 2027-01-02: 1.1.18, E-Ink Settings 0.1.26: the Quick Panel forgets the updater's line at a restart
+CP4A_INPUTS = f"{BASE}/downloads/gsi/cp4a-inputs-20270102"
 # 2026-11-18 (the owner's notes, all four checked on the Go 7): epdbridge 2cda039e95ce (kb_live: a key's press outline goes
 # out while a finger rests on the keys and without waiting for a pause in typing; was 2518ef40b3ca), E-Ink Settings
 # bc0efa91b987 (the E-Ink tile opens the app under the panel; was 99d56b7bb80b), BookedKeyboard ec90a1f1e481 (Key click;
@@ -399,7 +403,7 @@ CP4A_INPUTS = f"{BASE}/downloads/gsi/cp4a-inputs-20270101b"
 # Wi-Fi is on, and guesses nothing from the language. Was f8089f0255f9. The other inputs are unchanged copies of -20261227.
 # Same day: EpdSettings d8533c6c5e99 (0.1.24): the Quick Panel's refresh heading names the app or "all apps", and over the home
 # screen a pick is every app's. Was b82cc61e82dc.
-CP4A_INPUT_PINS = {"epdbridge": "1cb3f0305089", "EpdSettings.apk": "3a7773c566d8", "BookedKeyboard.apk": "66033a20157d",
+CP4A_INPUT_PINS = {"epdbridge": "1cb3f0305089", "EpdSettings.apk": "a107665ee41d", "BookedKeyboard.apk": "66033a20157d",
                    "BookedReader.apk": "4567a906b0e0",   # 0.1.6 (2026-12-28): the names index only when asked for; was 700ee71440b0. 0.1.5 (2026-12-28): the theme follows the system until one is chosen; was 0e93ec4c2a9b. 0.1.4 (2026-12-27): the Libby job only while linked, on Wi-Fi; was 9004003255e5. 2026-11-18: Status Line Options rebuilt (was 4300cc186578).   # 2026-11-17b: the contents show a bookmark on the chapter holding it, Libby and local books (was d5370cc315f7). 2026-11-17: Libby contents list the chapters inside a file (The Curious Incident), chapter numbers told from numbered lists by their markup (was 2a1a57f86316). 2026-11-16: Libby covers fetched after linking, Jump to bookmark from the first look (was bd3e202a75fc). 2026-11-14: Libby footnotes, menu X, Text sheet X, menu paint then clean, shelf return + open end on the dark table, covers deep-cleaned row by row
                    "BookedNotes.apk": "459d75fd1129",   # 2026-11-14: dark notes, finished-stroke picture, undo/erase pictures; lasso pen-down fast update, dotted lasso icon
                    "BookedClock.apk": "d030a415f399",   # 2026-11-14: the themed (dock) icon without its box, as are E-Ink Settings, reader and notes
@@ -1155,7 +1159,7 @@ def patch_systemui_battery(img, cmds, work):
 
 # ---------------------------------------------------------------- the update channel (image 1.0.1, updater 1.4.0)
 # Public release plan 1.1, 1.2 and 1.5 (docs/specs/UPDATES.md, "Protocol v2"). The no-Google build is the enrolled
-# one: its version.json carries the v2 identity, channel.json names its two baked feeds, and the root key and first
+# one: its version.json carries the v2 identity, channel.json names its one baked feed, and the root key and first
 # key list come from the command line. The Google builds keep the 4-field version.json and no channel (no updates).
 ETC_BOOKEDOS = "/system/etc/bookedos"
 RELEASE_DIR = f"{BASE}/downloads/gsi/release"       # <release name>/ per release: tools/release/release_names.py
@@ -1174,7 +1178,9 @@ def release_names():
 
 IDENTITY_LINEAGE = dict(release_names().GO7_LINEAGE)
 CHANNEL_URL = "https://ota.bookedos.dev/v2"                      # <url>/<device_id>/<variant>/<feed>.json
-CHANNEL_FEEDS = ["go7-lineage-stable", "go7-lineage-beta"]       # Stable first: the default until the person picks Beta
+# One list for everybody (owner, 2027-01-02: "No more betas, stables, etc."). Its file keeps the name devices already ask for;
+# a device that had picked Beta finds that feed gone and follows this one (Channel.pick)
+CHANNEL_FEEDS = ["go7-lineage-stable"]
 # where test keys live (tools/release keygen-test, the updater's fixtures): a release refuses any key found here
 TEST_KEY_DIRS = (f"{BASE}/tools/release", f"{BASE}/apps/updater/core/src/test/resources")
 

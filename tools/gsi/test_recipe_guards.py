@@ -218,7 +218,7 @@ class UpdateChannel(unittest.TestCase):
 
     def test_channel_is_what_the_updater_reads(self):
         c = R.channel_doc()
-        self.assertEqual(c, {"schema": 2, "url": "https://ota.bookedos.dev/v2", "feeds": ["go7-lineage-stable", "go7-lineage-beta"],
+        self.assertEqual(c, {"schema": 2, "url": "https://ota.bookedos.dev/v2", "feeds": ["go7-lineage-stable"],
                              "default": "go7-lineage-stable"})
         self.assertEqual(R.check_channel(c, R.IDENTITY_LINEAGE), [])
         # the updater's own fixture channel (written by the release tool) is the same file

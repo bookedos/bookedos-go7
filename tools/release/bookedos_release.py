@@ -1703,7 +1703,7 @@ def make_fixture(out):
             shutil.copyfile(os.path.join(tmp, "key", fn), os.path.join(out, fn))
         write_atomic(os.path.join(out, "version.json"), (json.dumps(FIXTURE_IDENTITY, indent=1) + "\n").encode())
         write_atomic(os.path.join(out, "channel.json"), dump({"schema": 2, "url": "https://ota.bookedos.dev/v2",
-                                                               "feeds": ["go7-lineage-stable", "go7-lineage-beta"], "default": "go7-lineage-stable"}))
+                                                               "feeds": ["go7-lineage-stable"], "default": "go7-lineage-stable"}))
     return out
 
 

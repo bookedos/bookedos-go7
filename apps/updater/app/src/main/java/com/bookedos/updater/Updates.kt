@@ -95,21 +95,13 @@ class Updates(context: Context) {
 
     private fun floors(status: Map<String, Any?>?): Floors = Floors.of(map(status, "floors"))
 
-    /** The feed the person picked (Stable or Beta), one of the image's; the default until they pick. */
-    fun feed(channel: Channel?): String? = channel?.pick(prefs.getString("feed", null))
-
-    /** Picks another of the channel's feeds. What the old one offered is dropped; the next check asks the new one. */
-    fun selectFeed(name: String) {
-        val channel = channel() ?: return
-        if (name !in channel.feeds || name == feed(channel)) return
-        prefs.edit().putString("feed", name).putLong("checked_at", 0).apply()
-        for (f in listOf("keys.json", "feed.json", "payload", "payload.part")) File(downloads, f).delete()
-    }
+    /** The one update list. There is nothing to pick (2027-01-02): a Beta picked before then no longer counts. */
+    fun feed(channel: Channel?): String? = channel?.defaultFeed
 
     /** Asks the picked feed. The key list and feed are kept for the engine. Returns the release to offer, or null. */
     fun check(): Release? {
         val status = status()
-        val channel = channel(status) ?: throw Fetch.Failed("No update channel is set on this device")
+        val channel = channel(status) ?: throw Fetch.Failed("Updates are not set up on this device")
         val version = version(status) ?: throw Fetch.Failed("This device has no version file")
         val found = UpdateCheck(channel, roots(channel), bakedKeys(channel)).run(version, hasSpare(status), feed(channel)!!, floors(status))
         downloads.mkdirs()
@@ -156,7 +148,7 @@ class Updates(context: Context) {
 
     fun download(release: Release, progress: (Long) -> Unit) {
         val status = status()
-        val channel = channel(status) ?: throw Fetch.Failed("No update channel is set on this device")
+        val channel = channel(status) ?: throw Fetch.Failed("Updates are not set up on this device")
         val version = version(status) ?: throw Fetch.Failed("This device has no version file")
         downloads.mkdirs()
         Fetch.fileKeptGoing(channel.payloadUrl(version, release), File(downloads, "payload"), release.size, release.sha256, progress)
